@@ -248,7 +248,7 @@ TEST_CASE("Two-byte channels resize nothing and report failure", "[resize][qimag
 	}
 }
 
-TEST_CASE("A destination view detaches, a source view does not", "[resize][qimage]")
+TEST_CASE("A destination view detaches but a source view does not", "[resize][qimage]")
 {
 	QImage source(testWidth, testHeight, QImage::Format_ARGB32);
 	source.fill(QColor(10, 20, 30, 40));
