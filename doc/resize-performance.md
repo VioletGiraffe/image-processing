@@ -168,6 +168,8 @@ Resizer / QImage, lower is better. "T": with threads. "-": no such benchmark.
   upscales.
 - Opaque 4-byte downscales stay behind Qt single-threaded: 1.25-1.75x on the PC, 2.0-3.5x on the Pi, 2.9-3.8x on the
   N4100.
+- 256x144 -> 128x72 on the PC at 275c62d, one run: RGB32 1.41, RGBA32 1.15, the one straight-alpha row behind Qt. The
+  resizer's time per source pixel matches 4K -> 1080p's (its log, "256x144 -> 128x72").
 - Upscale ratios rise as the factor falls, on every machine: the horizontal pass scales with dest width x source height
   and the conversion with the source, QImage's smooth upscale with output pixels alone. On the Pi the two are 13.3 of
   27.7 ms at 720p -> 1080p RGB32, where QImage takes 22.4 (its log, "where an upscale's time goes").

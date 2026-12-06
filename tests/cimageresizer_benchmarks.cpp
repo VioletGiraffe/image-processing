@@ -244,6 +244,8 @@ TEST_CASE("Common display resize scenarios", "[!benchmark][resize]")
 	benchmarkResize("21 MP photo to 175 px wide thumbnail - RGB32", 5600, 3744, 175, 117, 3, 4, QImage::Format_RGB32);
 	benchmarkResize("4K to 200 px wide - RGB32", 3840, 2160, 200, 113, 3, 4, QImage::Format_RGB32); // the filtered counterpart of the nearest-neighbor row
 	benchmarkResize("4K to 200 px wide - RGBA32", 3840, 2160, 200, 113, 4, 4, QImage::Format_RGBA8888);
+	benchmarkResize("256x144 to 128x72 - RGB32", 256, 144, 128, 72, 3, 4, QImage::Format_RGB32);
+	benchmarkResize("256x144 to 128x72 - RGBA32", 256, 144, 128, 72, 4, 4, QImage::Format_RGBA8888);
 	benchmarkResize("1080p image at native size - RGB32", 1920, 1080, 1920, 1080, 3, 4, QImage::Format_RGB32);
 }
 
