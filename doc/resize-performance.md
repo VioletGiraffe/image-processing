@@ -66,6 +66,8 @@ consists of, is in [throughput-ceiling.md](throughput-ceiling.md).
 - A CI label's runner CPU varies between runs, and the ratios with it: Qt's SSE code and the AVX2 kernel do not scale
   alike. A job's numbers compare across runs only when the CPU line in its report header names the same model.
 - The report header names the commit, CPU, compiler and cache sizing.
+  - The commit is the binary's, taken when qmake runs: `run_tests` reruns qmake every build; an IDE build that does not
+    keeps the previous commit.
 
 ## Reading the generated code
 

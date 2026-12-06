@@ -19,6 +19,18 @@ CONFIG(debug, debug|release) {
 DESTDIR = $$PWD/bin/$${OUTPUT_DIR}
 OBJECTS_DIR = $$PWD/build/$${OUTPUT_DIR}
 
+# The commit the benchmark report names: IMAGE_PROCESSING_COMMIT where the tree has no git history, such as build_revisions.py's trees
+BUILD_COMMIT = $$(IMAGE_PROCESSING_COMMIT)
+isEmpty(BUILD_COMMIT) {
+	BUILD_COMMIT = $$system(git -C $$shell_quote($$PWD) rev-parse --short HEAD 2>$$QMAKE_SYSTEM_NULL_DEVICE)
+	UNCOMMITTED_CHANGES = $$system(git -C $$shell_quote($$PWD) status --porcelain --untracked-files=no 2>$$QMAKE_SYSTEM_NULL_DEVICE)
+	!isEmpty(BUILD_COMMIT):!isEmpty(UNCOMMITTED_CHANGES):BUILD_COMMIT = "$${BUILD_COMMIT}, with uncommitted changes"
+}
+isEmpty(BUILD_COMMIT):BUILD_COMMIT = unknown
+# write_file leaves an unchanged file untouched: the includer recompiles only when the text changes
+BUILD_COMMIT_HEADER = "$${LITERAL_HASH}define IMAGE_PROCESSING_BUILD_COMMIT \"$${BUILD_COMMIT}\""
+write_file($$PWD/build/build_commit.h, BUILD_COMMIT_HEADER)
+
 win* {
 	QMAKE_CXXFLAGS += /MP /Zi /FS /std:c++latest /permissive- /Zc:__cplusplus /utf-8
 	QMAKE_CXXFLAGS_WARN_ON = /W4

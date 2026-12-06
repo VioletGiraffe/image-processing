@@ -8,6 +8,7 @@ RESTORE_COMPILER_WARNINGS
 #include "resize/cpu_cache.h"
 #include "resize/resize_internal.h"
 #include "simd_levels.h"
+#include "build/build_commit.h" // written by image-processing-tests.pro
 
 #include "threading/cthreadpool.h"
 
@@ -1014,6 +1015,7 @@ TEST_CASE("The L2 share per logical processor is unknown or plausible", "[resize
 // report_benchmark_ratios.py lists this test's warnings under the report title
 TEST_CASE("Benchmark environment", "[!benchmark]")
 {
+	WARN("Commit: " IMAGE_PROCESSING_BUILD_COMMIT);
 	WARN("Compiler: " << compilerText());
 	const std::optional<SimdLevel> simdLevel = ImageProcessing::detectedSimdLevel();
 	WARN("SIMD level: " << (simdLevel ? simdLevelName(*simdLevel) : "none, the CPU lacks SSE4.1"));

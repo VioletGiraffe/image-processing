@@ -9,27 +9,15 @@ from pathlib import Path
 RESIZER_PREFIX = "CImageResizer | "
 SSE41_RESIZER_PREFIX = "CImageResizer [SSE4.1] | "
 CONTROL_PREFIXES = ("QImage::scaled | ", "QImage::copy | ")
-# Its warnings carry what only the binary can report: the compiler and the cache sizing
+# Its warnings carry what only the binary can report: the commit it was built from, the compiler and the cache sizing
 ENVIRONMENT_TEST = "Benchmark environment"
 
 
-def command_output(*command, cwd=None):
+def command_output(*command):
     try:
-        return subprocess.run(command, cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+        return subprocess.run(command, capture_output=True, text=True, check=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return ""
-
-
-# The working tree's commit: a binary built from other sources goes unnoticed
-def commit_description():
-    repository = Path(__file__).resolve().parent.parent
-    commit = command_output("git", "rev-parse", "--short", "HEAD", cwd=repository)
-    if not commit:
-        return "unknown"
-
-    if command_output("git", "status", "--porcelain", "--untracked-files=no", cwd=repository):
-        commit += ", with uncommitted changes"
-    return commit
 
 
 def cpu_model():
@@ -120,7 +108,7 @@ def main():
         raise SystemExit(f"Usage: {Path(sys.argv[0]).name} <catch2-benchmark-results.xml>")
 
     results_tree = ET.parse(sys.argv[1])
-    environment = [f"Commit: {commit_description()}", f"CPU: {cpu_model()}", *read_binary_environment(results_tree)]
+    environment = [f"CPU: {cpu_model()}", *read_binary_environment(results_tree)]
     report = build_report(read_benchmarks(results_tree), environment)
     print(report, end="")
 

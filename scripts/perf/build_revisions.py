@@ -8,6 +8,7 @@
 #   python build_revisions.py --out ../scan $(git log --reverse --format=%h 963b54b^..HEAD -- resize)
 import argparse
 import io
+import os
 import platform
 import re
 import shutil
@@ -66,10 +67,12 @@ def build_revision(commit, label, patch, out, dependencies):
     for dependency in DEPENDENCIES:
         link_directory(root / dependency, dependencies / dependency)
 
+    # The tree has no git history: the .pro takes the commit the binary reports from this variable
+    environment = dict(os.environ, IMAGE_PROCESSING_COMMIT=commit + (f", with {patch.name}" if patch else ""))
     with open(log, "w") as output:
         if patch and subprocess.run(["git", "apply", str(patch)], cwd=tree, stdout=output, stderr=subprocess.STDOUT).returncode != 0:
             return log
-        succeeded = subprocess.run(build_command(tree), cwd=tree, stdout=output, stderr=subprocess.STDOUT).returncode == 0
+        succeeded = subprocess.run(build_command(tree), cwd=tree, env=environment, stdout=output, stderr=subprocess.STDOUT).returncode == 0
     # A wrapper's exit code can hide a failed compile
     if not succeeded or re.search(r"\berror\b", log.read_text(errors="replace"), re.IGNORECASE):
         return log
