@@ -248,6 +248,35 @@ TEST_CASE("Two-byte channels resize nothing and report failure", "[resize][qimag
 	}
 }
 
+TEST_CASE("resizeOrScaleWithQt falls back to QImage::scaled where resize() fails", "[resize][qimage]")
+{
+	QImage source(testWidth, testHeight, QImage::Format_RGBA64); // Two-byte channels: resize() refuses them
+	REQUIRE(!source.isNull());
+	writeBytePattern(source);
+	const QRect srcRect{ 1, 1, 6, 3 };
+
+	for (const Qt::TransformationMode mode : { Qt::SmoothTransformation, Qt::FastTransformation })
+	{
+		CAPTURE(mode);
+		QImage dest(4, 3, QImage::Format_RGBA64);
+		ImageProcessing::resizeOrScaleWithQt(dest, source, srcRect, {}, mode);
+		CHECK(dest == source.copy(srcRect).scaled(4, 3, Qt::IgnoreAspectRatio, mode));
+	}
+}
+
+TEST_CASE("resizeOrScaleWithQt resizes through resize() where it can", "[resize][qimage]")
+{
+	QImage source(testWidth, testHeight, QImage::Format_ARGB32);
+	writeBytePattern(source);
+
+	QImage expected(4, 3, QImage::Format_ARGB32);
+	REQUIRE(ImageProcessing::resize(expected, source));
+
+	QImage dest(4, 3, QImage::Format_ARGB32);
+	ImageProcessing::resizeOrScaleWithQt(dest, source);
+	CHECK(dest == expected);
+}
+
 TEST_CASE("A destination view detaches but a source view does not", "[resize][qimage]")
 {
 	QImage source(testWidth, testHeight, QImage::Format_ARGB32);
