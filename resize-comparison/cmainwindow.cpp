@@ -90,6 +90,7 @@ CMainWindow::CMainWindow() :
 	auto* controls = new QHBoxLayout;
 
 	auto* openButton = new QPushButton{ tr("Open image...") };
+	openButton->setShortcut(QKeySequence::Open);
 	connect(openButton, &QPushButton::clicked, this, &CMainWindow::openImage);
 	controls->addWidget(openButton);
 
@@ -117,7 +118,7 @@ CMainWindow::CMainWindow() :
 	controls->addSpacing(16);
 	controls->addWidget(new QLabel{ tr("Scale:") });
 	_scaleSpin = new QDoubleSpinBox;
-	_scaleSpin->setRange(0.05, 8.0);
+	_scaleSpin->setRange(0.01, 8.0);
 	_scaleSpin->setSingleStep(0.05);
 	_scaleSpin->setDecimals(2);
 	_scaleSpin->setValue(0.38);

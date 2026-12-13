@@ -9,8 +9,8 @@ RESTORE_COMPILER_WARNINGS
 #include <algorithm>
 #include <cmath>
 
-static constexpr qreal kMinZoom = 0.125;
-static constexpr qreal kMaxZoom = 32.0;
+static constexpr qreal kMaxZoom = 16.0; // device px per image px
+static constexpr qreal kMinImageExtent = 16.0; // device px: zooming out stops before the image's longer side gets smaller
 
 namespace
 {
@@ -136,8 +136,9 @@ void CPixelViewerWidget::wheelEvent(QWheelEvent* e)
 		return;
 	}
 
-	const qreal newZoom = std::clamp(delta > 0 ? _zoom * 2.0 : _zoom / 2.0, kMinZoom, kMaxZoom);
-	if (newZoom != _zoom)
+	const qreal newZoom = delta > 0 ? _zoom * 2.0 : _zoom / 2.0;
+	const bool allowed = delta > 0 ? newZoom <= kMaxZoom : std::max(_image.width(), _image.height()) * newZoom >= kMinImageExtent;
+	if (allowed)
 	{
 		// Keep the image point under the cursor stationary
 		const QPointF cursorDevice = e->position() * devicePixelRatioF();
