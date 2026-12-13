@@ -28,6 +28,8 @@ CPixelViewerWidget::CPixelViewerWidget(QWidget* parent) :
 	QWidget{ parent }
 {
 	setMinimumSize(120, 120);
+	// A click takes the focus from a spin box, so that the window's plain-key shortcuts reach it again
+	setFocusPolicy(Qt::ClickFocus);
 }
 
 void CPixelViewerWidget::setImage(const QImage& image)

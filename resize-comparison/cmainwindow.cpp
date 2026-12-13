@@ -100,6 +100,8 @@ CMainWindow::CMainWindow() :
 	_patternSizeSpin->setValue(1024);
 	_patternSizeSpin->setSingleStep(128);
 	_patternSizeSpin->setSuffix(tr(" px"));
+	// Changes apply on Enter, focus loss or a step, not on every keystroke: each one regenerates the pattern and reruns the comparison
+	_patternSizeSpin->setKeyboardTracking(false);
 	connect(_patternSizeSpin, &QSpinBox::valueChanged, this, [this] {
 		if (_patternCombo->currentIndex() >= 0)
 			selectPattern(_patternCombo->currentIndex());
@@ -114,6 +116,8 @@ CMainWindow::CMainWindow() :
 	_scaleSpin->setDecimals(2);
 	_scaleSpin->setValue(0.5);
 	_scaleSpin->setSuffix(QStringLiteral("x"));
+	_scaleSpin->setKeyboardTracking(false); // As the pattern size: each change reruns the comparison
+	connect(_scaleSpin, &QDoubleSpinBox::valueChanged, this, &CMainWindow::runComparison);
 	controls->addWidget(_scaleSpin);
 
 	_roundTripCheckBox = new QCheckBox{ tr("Round-trip vs ground truth") };
@@ -121,11 +125,13 @@ CMainWindow::CMainWindow() :
 									  "and measure the results against the original. Only meaningful when upscaling (scale > 1)."));
 	_roundTripCheckBox->setEnabled(false);
 	connect(_scaleSpin, &QDoubleSpinBox::valueChanged, this, [this](double value) { _roundTripCheckBox->setEnabled(value > 1.0); });
+	connect(_roundTripCheckBox, &QCheckBox::toggled, this, &CMainWindow::runComparison);
 	controls->addWidget(_roundTripCheckBox);
 
 	controls->addSpacing(16);
 	_threadPoolCheckBox = new QCheckBox{ tr("Thread pool") };
 	_threadPoolCheckBox->setChecked(true);
+	connect(_threadPoolCheckBox, &QCheckBox::toggled, this, &CMainWindow::runComparison);
 	controls->addWidget(_threadPoolCheckBox);
 
 	controls->addWidget(new QLabel{ tr("Timing runs:") });
@@ -316,8 +322,7 @@ void CMainWindow::runComparison()
 	QString status = QStringLiteral("%1 %2 -> %3").arg(_sourceName, sizeText(_source.size()), sizeText(_comparison.results.front().image.size()));
 	if (roundTrip)
 		status += tr(" (round-trip via %1)").arg(sizeText(_comparison.effectiveSource.size()));
-	if (!_threadPoolCheckBox->isChecked())
-		status += tr(", single-threaded");
+	status += _threadPoolCheckBox->isChecked() ? tr(", our resizer threaded, Qt single-threaded") : tr(", single-threaded");
 	_statusLabel->setText(status);
 }
 
@@ -408,6 +413,7 @@ void CMainWindow::updateMetricsTable()
 {
 	const auto& results = _comparison.results;
 	_metricsTable->setRowCount(static_cast<int>(results.size()));
+	_metricsTable->horizontalHeaderItem(1)->setText(tr("Median, ms: %1 -> %2").arg(sizeText(_comparison.effectiveSource.size()), sizeText(results.front().image.size())));
 
 	for (size_t i = 0; i < results.size(); ++i)
 	{
