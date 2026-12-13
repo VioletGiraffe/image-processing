@@ -5,6 +5,7 @@
 #include "testpatterns.h"
 
 DISABLE_COMPILER_WARNINGS
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -16,6 +17,7 @@ DISABLE_COMPILER_WARNINGS
 #include <QMimeData>
 #include <QHeaderView>
 #include <QImageReader>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
@@ -136,7 +138,7 @@ CMainWindow::CMainWindow() :
 
 	controls->addWidget(new QLabel{ tr("Timing runs:") });
 	_timingRunsSpin = new QSpinBox;
-	_timingRunsSpin->setRange(1, 99);
+	_timingRunsSpin->setRange(2, 99);
 	_timingRunsSpin->setValue(5);
 	controls->addWidget(_timingRunsSpin);
 
@@ -151,15 +153,12 @@ CMainWindow::CMainWindow() :
 
 	_flickerPage = new QWidget;
 	auto* flickerLayout = new QVBoxLayout{ _flickerPage };
-	auto* flickerLabelRow = new QHBoxLayout;
-	_flickerLabel = new QLabel;
-	QFont boldFont = _flickerLabel->font();
-	boldFont.setBold(true);
-	_flickerLabel->setFont(boldFont);
-	flickerLabelRow->addWidget(_flickerLabel);
-	flickerLabelRow->addStretch();
-	flickerLabelRow->addWidget(new QLabel{ tr("Digit keys select, Space cycles | wheel zooms, drag pans, double-click resets to 100%") });
-	flickerLayout->addLayout(flickerLabelRow);
+	_flickerButtonRow = new QHBoxLayout; // rebuildFlickerButtons inserts the buttons before the stretch
+	_flickerButtons = new QButtonGroup{ this };
+	connect(_flickerButtons, &QButtonGroup::idClicked, this, [this](int id) { setFlickerBaseline(static_cast<size_t>(id)); });
+	_flickerButtonRow->addStretch();
+	_flickerButtonRow->addWidget(new QLabel{ tr("Hold a digit to show that image, Space cycles | wheel zooms, drag pans, double-click resets to 100%") });
+	flickerLayout->addLayout(_flickerButtonRow);
 	_flickerViewer = new CPixelViewerWidget;
 	connectViewerSync(_flickerViewer);
 	flickerLayout->addWidget(_flickerViewer, 1);
@@ -214,18 +213,24 @@ CMainWindow::CMainWindow() :
 	statusBar()->addWidget(_statusLabel);
 
 	// Plain-key shortcuts: text-input widgets override these while focused, so typing into the spinboxes stays safe
+	// A digit shows its image only while held: keyReleaseEvent returns to the baseline
 	for (int i = 0; i < 9; ++i)
 	{
-		auto* shortcut = new QShortcut{ QKeySequence{ Qt::Key_1 + i }, this };
-		connect(shortcut, &QShortcut::activated, this, [this, i] {
-			if (_tabs->currentWidget() == _flickerPage)
-				showFlickerResult(static_cast<size_t>(i));
+		const int key = Qt::Key_1 + i;
+		auto* shortcut = new QShortcut{ QKeySequence{ key }, this };
+		shortcut->setAutoRepeat(false);
+		connect(shortcut, &QShortcut::activated, this, [this, i, key] {
+			if (_tabs->currentWidget() != _flickerPage || static_cast<size_t>(i) >= _comparison.results.size())
+				return;
+
+			_heldFlickerKey = key;
+			showFlickerResult(static_cast<size_t>(i));
 		});
 	}
 	auto* cycleShortcut = new QShortcut{ QKeySequence{ Qt::Key_Space }, this };
 	connect(cycleShortcut, &QShortcut::activated, this, [this] {
 		if (_tabs->currentWidget() == _flickerPage && !_comparison.results.empty())
-			showFlickerResult((_flickerIndex + 1) % _comparison.results.size());
+			setFlickerBaseline((_flickerBaseline + 1) % _comparison.results.size());
 	});
 
 	resize(1280, 900);
@@ -313,7 +318,8 @@ void CMainWindow::runComparison()
 	_comparison = ::runComparison(input);
 	QGuiApplication::restoreOverrideCursor();
 
-	showFlickerResult(std::min(_flickerIndex, _comparison.results.size() - 1));
+	rebuildFlickerButtons();
+	setFlickerBaseline(std::min(_flickerBaseline, _comparison.results.size() - 1));
 	updateGridPage();
 	rebuildDiffCombos();
 	updateDiffPage();
@@ -326,15 +332,66 @@ void CMainWindow::runComparison()
 	_statusLabel->setText(status);
 }
 
+void CMainWindow::rebuildFlickerButtons()
+{
+	const auto& results = _comparison.results;
+	const QList<QAbstractButton*> oldButtons = _flickerButtons->buttons();
+	if (static_cast<size_t>(oldButtons.size()) != results.size())
+	{
+		qDeleteAll(oldButtons);
+		for (size_t i = 0; i < results.size(); ++i)
+		{
+			auto* button = new QPushButton;
+			button->setCheckable(true);
+			button->setFocusPolicy(Qt::ClickFocus); // As the viewer: a click takes the focus from a spin box
+			_flickerButtons->addButton(button, static_cast<int>(i));
+			_flickerButtonRow->insertWidget(static_cast<int>(i), button);
+		}
+	}
+
+	for (size_t i = 0; i < results.size(); ++i)
+	{
+		const ImplementationResult& result = results[i];
+		QAbstractButton* button = _flickerButtons->button(static_cast<int>(i));
+		button->setText(QStringLiteral("%1 %2").arg(i + 1).arg(result.shortName));
+		button->setToolTip(QStringLiteral("%1, %2 ms").arg(result.name).arg(result.medianMs, 0, 'f', 2));
+	}
+}
+
+void CMainWindow::setFlickerBaseline(size_t index)
+{
+	_flickerBaseline = index;
+	_heldFlickerKey = 0;
+	_flickerButtons->button(static_cast<int>(index))->setChecked(true);
+	showFlickerResult(index);
+}
+
 void CMainWindow::showFlickerResult(size_t index)
 {
-	if (index >= _comparison.results.size())
-		return;
+	_flickerViewer->setImage(_comparison.results[index].image);
+}
 
-	_flickerIndex = index;
-	const ImplementationResult& result = _comparison.results[index];
-	_flickerViewer->setImage(result.image);
-	_flickerLabel->setText(QStringLiteral("[%1] %2 (%3 ms)").arg(index + 1).arg(result.name).arg(result.medianMs, 0, 'f', 2));
+void CMainWindow::releaseHeldFlickerKey()
+{
+	_heldFlickerKey = 0;
+	showFlickerResult(_flickerBaseline);
+}
+
+void CMainWindow::keyReleaseEvent(QKeyEvent* e)
+{
+	if (_heldFlickerKey != 0 && e->key() == _heldFlickerKey && !e->isAutoRepeat())
+		releaseHeldFlickerKey();
+	else
+		QMainWindow::keyReleaseEvent(e);
+}
+
+void CMainWindow::changeEvent(QEvent* e)
+{
+	// A key released in another window never reaches this one
+	if (e->type() == QEvent::ActivationChange && !isActiveWindow() && _heldFlickerKey != 0)
+		releaseHeldFlickerKey();
+
+	QMainWindow::changeEvent(e);
 }
 
 void CMainWindow::updateGridPage()

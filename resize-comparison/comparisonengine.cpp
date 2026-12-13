@@ -9,6 +9,7 @@ DISABLE_COMPILER_WARNINGS
 RESTORE_COMPILER_WARNINGS
 
 #include <algorithm>
+#include <assert.h>
 #include <functional>
 #include <utility>
 
@@ -28,6 +29,8 @@ namespace
 
 ComparisonOutput runComparison(const ComparisonInput& input)
 {
+	assert(input.timingRuns >= 2); // One is discarded as the slowest
+
 	ImageProcessing::ParallelForFn parallelFor;
 	if (input.threadPool)
 		parallelFor = [pool = input.threadPool](size_t count, const std::function<void(size_t)>& body) { pool->parallelFor(count, body); };
@@ -51,17 +54,18 @@ ComparisonOutput runComparison(const ComparisonInput& input)
 	struct Implementation
 	{
 		QString name;
+		QString shortName;
 		std::function<QImage()> run;
 	};
 
 	const Implementation implementations[] = {
-		{ QStringLiteral("Ours: auto"), [&] { return resizeWithOurs(src, outputSize, parallelFor, ResizeKernel::Auto); } },
-		{ QStringLiteral("Ours: Catmull-Rom"), [&] { return resizeWithOurs(src, outputSize, parallelFor, ResizeKernel::CatmullRom); } },
-		{ QStringLiteral("Ours: Lanczos3"), [&] { return resizeWithOurs(src, outputSize, parallelFor, ResizeKernel::Lanczos3); } },
-		{ QStringLiteral("Ours: nearest neighbor"), [&] { return resizeWithOurs(src, outputSize, parallelFor, ResizeKernel::NearestNeighbor); } },
-		{ QStringLiteral("Ours: area"), [&] { return resizeWithOurs(src, outputSize, parallelFor, ResizeKernel::Area); } },
-		{ QStringLiteral("Qt smooth"), [&] { return src.scaled(outputSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation); } },
-		{ QStringLiteral("Qt fast"), [&] { return src.scaled(outputSize, Qt::IgnoreAspectRatio, Qt::FastTransformation); } },
+		{ QStringLiteral("Ours: auto"), QStringLiteral("Auto"), [&] { return resizeWithOurs(src, outputSize, parallelFor, ResizeKernel::Auto); } },
+		{ QStringLiteral("Ours: Catmull-Rom"), QStringLiteral("Catmull-Rom"), [&] { return resizeWithOurs(src, outputSize, parallelFor, ResizeKernel::CatmullRom); } },
+		{ QStringLiteral("Ours: Lanczos3"), QStringLiteral("Lanczos3"), [&] { return resizeWithOurs(src, outputSize, parallelFor, ResizeKernel::Lanczos3); } },
+		{ QStringLiteral("Ours: nearest neighbor"), QStringLiteral("Nearest"), [&] { return resizeWithOurs(src, outputSize, parallelFor, ResizeKernel::NearestNeighbor); } },
+		{ QStringLiteral("Ours: area"), QStringLiteral("Area"), [&] { return resizeWithOurs(src, outputSize, parallelFor, ResizeKernel::Area); } },
+		{ QStringLiteral("Qt smooth"), QStringLiteral("Qt smooth"), [&] { return src.scaled(outputSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation); } },
+		{ QStringLiteral("Qt fast"), QStringLiteral("Qt fast"), [&] { return src.scaled(outputSize, Qt::IgnoreAspectRatio, Qt::FastTransformation); } },
 	};
 
 	std::vector<double> runTimesMs;
@@ -69,6 +73,7 @@ ComparisonOutput runComparison(const ComparisonInput& input)
 	{
 		ImplementationResult result;
 		result.name = implementation.name;
+		result.shortName = implementation.shortName;
 		result.image = implementation.run(); // Warm-up run, and the displayed result
 
 		// Every run produces a fresh image, so Qt's internal allocation and ours are timed alike
@@ -81,6 +86,7 @@ ComparisonOutput runComparison(const ComparisonInput& input)
 			runTimesMs.push_back(static_cast<double>(timer.nsecsElapsed()) * 1e-6);
 		}
 		std::sort(runTimesMs.begin(), runTimesMs.end());
+		runTimesMs.pop_back(); // The slowest run
 		result.medianMs = runTimesMs[runTimesMs.size() / 2];
 
 		if (output.hasMetrics())

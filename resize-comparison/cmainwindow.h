@@ -8,10 +8,12 @@ DISABLE_COMPILER_WARNINGS
 RESTORE_COMPILER_WARNINGS
 
 class CPixelViewerWidget;
+class QButtonGroup;
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QGridLayout;
+class QHBoxLayout;
 class QLabel;
 class QSlider;
 class QSpinBox;
@@ -20,6 +22,7 @@ class QTableWidget;
 
 class QDragEnterEvent;
 class QDropEvent;
+class QKeyEvent;
 
 class CMainWindow final : public QMainWindow
 {
@@ -31,6 +34,8 @@ public:
 protected:
 	void dragEnterEvent(QDragEnterEvent* e) override;
 	void dropEvent(QDropEvent* e) override;
+	void keyReleaseEvent(QKeyEvent* e) override;
+	void changeEvent(QEvent* e) override;
 
 private:
 	void openImage();
@@ -39,7 +44,10 @@ private:
 	void setSource(QImage image, const QString& name);
 	void runComparison();
 
+	void rebuildFlickerButtons();
+	void setFlickerBaseline(size_t index);
 	void showFlickerResult(size_t index);
+	void releaseHeldFlickerKey();
 	void updateGridPage();
 	void rebuildDiffCombos();
 	void updateDiffPage();
@@ -54,7 +62,8 @@ private:
 	QImage _source; // canonical format
 	QString _sourceName;
 	ComparisonOutput _comparison;
-	size_t _flickerIndex = 0;
+	size_t _flickerBaseline = 0; // the checked button: shown whenever no digit key is held
+	int _heldFlickerKey = 0; // Qt::Key of the digit held down, 0 if none
 
 	QComboBox* _patternCombo = nullptr;
 	QSpinBox* _patternSizeSpin = nullptr;
@@ -65,7 +74,8 @@ private:
 
 	QTabWidget* _tabs = nullptr;
 	QWidget* _flickerPage = nullptr;
-	QLabel* _flickerLabel = nullptr;
+	QHBoxLayout* _flickerButtonRow = nullptr;
+	QButtonGroup* _flickerButtons = nullptr;
 	CPixelViewerWidget* _flickerViewer = nullptr;
 	QGridLayout* _gridLayout = nullptr;
 	std::vector<CPixelViewerWidget*> _gridViewers;
