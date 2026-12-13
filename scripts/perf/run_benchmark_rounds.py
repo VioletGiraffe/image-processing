@@ -5,6 +5,7 @@
 # The Qt libraries must be loadable: QT_ROOT_DIR's bin directory is put on PATH when the variable is set.
 # --pinned NAME=MASK, repeatable: a series of the same rounds pinned to the logical processors of a hexadecimal mask,
 # its results in <results>/NAME. The series run each binary at the same time: one per core type of a hybrid CPU, P=4 and E=1000 on a 12600K.
+# A mask of one logical processor gets no threaded rows: the benchmark skips them.
 import argparse
 import os
 import platform

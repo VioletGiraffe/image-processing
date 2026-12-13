@@ -7,6 +7,7 @@ RESTORE_COMPILER_WARNINGS
 #include "resize/cimageresizer.h"
 
 #include "threading/cthreadpool.h"
+#include "threading/thread_helpers.h"
 
 DISABLE_COMPILER_WARNINGS
 #include <QImage>
@@ -289,6 +290,13 @@ TEST_CASE("Very large image downscale", "[!benchmark][resize]")
 
 TEST_CASE("Parallel resize", "[!benchmark][resize][threading]")
 {
+	// Under a one-processor affinity mask the bands take turns on that processor: no parallel work to time
+	if (CpuCount::get().logicalProcessorCount() == 1)
+	{
+		WARN("Parallel resize benchmarks skipped: the process may run on one logical processor only");
+		return;
+	}
+
 	// IMAGE_PROCESSING_BENCHMARK_THREADS: the executors, the calling thread included; one per logical processor by default
 	const int requestedExecutors = qEnvironmentVariableIntValue("IMAGE_PROCESSING_BENCHMARK_THREADS");
 	const unsigned executors = requestedExecutors >= 2 ? static_cast<unsigned>(requestedExecutors) : std::max(std::thread::hardware_concurrency(), 2u);

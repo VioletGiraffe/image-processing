@@ -33,6 +33,8 @@ consists of, is in [throughput-ceiling.md](throughput-ceiling.md).
   `gh api --allow-escape-sequences repos/<repo>/actions/jobs/<id>/logs`. `gh run view --attempt <n>` lists the latest
   attempt's jobs whatever n is, and without the flag `gh api` prints nothing for a log.
 - `QT_NO_GUI_THREADPOOL=1` keeps the Qt control serial; `run_tests` sets it.
+- A process pinned to one logical processor skips the threaded rows ("T"): its bands would take turns on that processor.
+  The resizer splits a resize into at most 4 bands, so a process allowed 2 or 3 processors runs them partly in turn.
 - Every benchmark allocates a fresh destination inside the timing, as the Qt control does. Threaded rows measured up to
   29b97e9 reused one destination.
   - glibc maps an allocation over 32 MiB afresh each time: such a destination pays its page faults in every sample, 4.4 ns
@@ -1970,3 +1972,12 @@ Where every x run is padded to 4 taps, 4-float pixels at NEON, AVX2 and AVX take
     on the 8500T with 54b7a6b, padded; 24 MP, 4K -> 720p and 4K -> 1600x900 1-3% slower on the P-core since cf1340b,
     padded too. At SSE4.1 the steps' pointers are formed after the index loop, 6 instructions and a reload more a
     column ("The block loop steps its pointers where a level has four chains").
+34. **No kernel of Area's own:** Area runs the filters' kernels with its weights (5cc5594). A run's weights are equal but
+    at its two ends, which the general kernels do not use. Untried:
+    - the interior pixels summed, then one multiply, in place of a multiply-add per tap;
+    - interior sums in 16-bit integers from the bytes, with no float conversion: 255 x 257 fits, so a run of up to 257
+      pixels per axis;
+    - whole-number ratios (2x, 3x), which have no fractional ends: a plain average.
+35. **Area's 2x downscales gain least on the P-core:** 4K -> 1080p 31-35% less time than Lanczos3, against 43-50% on the
+    E-core and 51-53% on the Pi; 256x144 -> 128x72, also 2x, gains 41-47% on the P-core (the PC's and the Pi's logs,
+    "Area against Lanczos3 on downscales"). Unprofiled.
