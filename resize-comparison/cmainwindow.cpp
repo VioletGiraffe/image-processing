@@ -120,7 +120,7 @@ CMainWindow::CMainWindow() :
 	_scaleSpin->setRange(0.05, 8.0);
 	_scaleSpin->setSingleStep(0.05);
 	_scaleSpin->setDecimals(2);
-	_scaleSpin->setValue(0.43);
+	_scaleSpin->setValue(0.38);
 	_scaleSpin->setSuffix(QStringLiteral("x"));
 	_scaleSpin->setKeyboardTracking(false); // As the pattern size: each change reruns the comparison
 	connect(_scaleSpin, &QDoubleSpinBox::valueChanged, this, &CMainWindow::runComparison);

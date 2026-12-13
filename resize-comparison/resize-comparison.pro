@@ -63,7 +63,8 @@ SOURCES += \
 	testpatterns.cpp \
 	$${PWD}/../../cpputils/threading/cthreadpool.cpp \
 	$${PWD}/../../cpputils/threading/thread_helpers.cpp \
-	$${PWD}/../../cpputils/assert/advanced_assert.cpp
+	$${PWD}/../../cpputils/assert/advanced_assert.cpp \
+	$${PWD}/../../cpputils/system/memoryinfo.cpp
 
 # Carries the resizer's sources, headers, and the per-file /arch:AVX2 rule its SIMD kernels need
 include(../resize/resize.pri)
