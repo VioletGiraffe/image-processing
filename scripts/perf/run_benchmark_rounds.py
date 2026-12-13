@@ -17,7 +17,7 @@ from pathlib import Path
 NO_CONTROLS_VARIABLE = "IMAGE_PROCESSING_BENCHMARK_NO_CONTROLS"
 CONTROLS_ONLY_VARIABLE = "IMAGE_PROCESSING_BENCHMARK_CONTROLS_ONLY"
 KERNEL_VARIABLE = "IMAGE_PROCESSING_BENCHMARK_KERNEL"
-KERNELS = ("auto", "catmullrom", "lanczos3")
+KERNELS = ("auto", "catmullrom", "lanczos3", "area")
 # Other processes below this much CPU time over a run are not reported
 REPORTED_CPU_SECONDS = 0.5
 HIGH_PRIORITY_CLASS = 0x80

@@ -344,6 +344,45 @@ namespace
 		return result;
 	}
 
+	// Area in double: each source pixel [s, s + 1) weighted by its overlap with the dest pixel's footprint; nearest neighbor where the axis is not downscaled
+	[[nodiscard]] ReferenceAxisWeights buildReferenceAreaAxisWeights(uint64_t sourceSize, uint64_t destSize)
+	{
+		ReferenceAxisWeights result;
+		result.reserve(destSize);
+
+		const double footprint = static_cast<double>(sourceSize) / static_cast<double>(destSize);
+		for (uint64_t destCoordinate = 0; destCoordinate < destSize; ++destCoordinate)
+		{
+			if (destSize >= sourceSize)
+			{
+				// One rounding, in the division: a centre exactly on a pixel edge is not rounded below it
+				const double centre = (static_cast<double>(destCoordinate) + 0.5) * static_cast<double>(sourceSize) / static_cast<double>(destSize);
+				result.push_back({ ReferenceTap{ static_cast<uint64_t>(std::floor(centre)), 1.0 } });
+				continue;
+			}
+
+			const double begin = static_cast<double>(destCoordinate) * footprint;
+			const double end = begin + footprint;
+			std::vector<ReferenceTap> taps;
+			for (auto sourceCoordinate = static_cast<uint64_t>(std::floor(begin)); sourceCoordinate < sourceSize && static_cast<double>(sourceCoordinate) < end; ++sourceCoordinate)
+			{
+				const double overlap = std::min(static_cast<double>(sourceCoordinate) + 1.0, end) - std::max(static_cast<double>(sourceCoordinate), begin);
+				if (overlap > 0.0)
+					taps.push_back({ sourceCoordinate, overlap / footprint });
+			}
+
+			result.push_back(std::move(taps));
+		}
+
+		return result;
+	}
+
+	[[nodiscard]] ReferenceAxisWeights buildReferenceAxisWeights(uint64_t sourceSize, uint64_t destSize, ImageProcessing::ResizeKernel kernel)
+	{
+		REQUIRE((kernel == ImageProcessing::ResizeKernel::Auto || kernel == ImageProcessing::ResizeKernel::Area));
+		return kernel == ImageProcessing::ResizeKernel::Area ? buildReferenceAreaAxisWeights(sourceSize, destSize) : buildReferenceAxisWeights(sourceSize, destSize);
+	}
+
 	// Straight color is filtered premultiplied
 	[[nodiscard]] double filteredChannelValue(const TestImage& image, uint64_t x, uint64_t y, uint8_t channel)
 	{
@@ -356,10 +395,10 @@ namespace
 	}
 
 	// A direct 2D convolution keeps the test oracle structurally independent from the production two-pass implementation.
-	[[nodiscard]] std::vector<double> referenceResizeChannel(const TestImage& source, uint8_t channel, uint64_t destWidth, uint64_t destHeight)
+	[[nodiscard]] std::vector<double> referenceResizeChannel(const TestImage& source, uint8_t channel, uint64_t destWidth, uint64_t destHeight, ImageProcessing::ResizeKernel kernel)
 	{
-		const ReferenceAxisWeights xWeights = buildReferenceAxisWeights(source.width, destWidth);
-		const ReferenceAxisWeights yWeights = buildReferenceAxisWeights(source.height, destHeight);
+		const ReferenceAxisWeights xWeights = buildReferenceAxisWeights(source.width, destWidth, kernel);
+		const ReferenceAxisWeights yWeights = buildReferenceAxisWeights(source.height, destHeight, kernel);
 		std::vector<double> result(static_cast<size_t>(destWidth) * destHeight);
 
 		for (uint64_t destY = 0; destY < destHeight; ++destY)
@@ -411,7 +450,8 @@ namespace
 	}
 
 	// Channels are filtered independently; only the output cap ties color to alpha
-	void requireResizeMatchesReference(const TestImage& actual, const TestImage& source)
+	// kernel: Auto or Area
+	void requireResizeMatchesReference(const TestImage& actual, const TestImage& source, ImageProcessing::ResizeKernel kernel = ImageProcessing::ResizeKernel::Auto)
 	{
 		REQUIRE(+actual.channels == +source.channels);
 
@@ -419,7 +459,7 @@ namespace
 		const uint8_t alphaChannel = static_cast<uint8_t>(source.channels - 1);
 		std::vector<double> alphaReference;
 		if (hasAlpha)
-			alphaReference = referenceResizeChannel(source, alphaChannel, actual.width, actual.height);
+			alphaReference = referenceResizeChannel(source, alphaChannel, actual.width, actual.height, kernel);
 
 		for (uint8_t channel = 0; channel < source.channels; ++channel)
 		{
@@ -429,7 +469,7 @@ namespace
 				continue;
 			}
 
-			std::vector<double> reference = referenceResizeChannel(source, channel, actual.width, actual.height);
+			std::vector<double> reference = referenceResizeChannel(source, channel, actual.width, actual.height, kernel);
 			if (hasAlpha)
 			{
 				for (size_t i = 0; i < reference.size(); ++i)
@@ -588,6 +628,14 @@ TEST_CASE("Constant images remain constant when resized", "[resize]")
 		requirePixel(dest, 0, 0, { 17, 91, 203 });
 	}
 
+	SECTION("Area downscale at a fractional ratio")
+	{
+		TestImage dest(2, 1, 3, 3);
+		resize(dest, source, {}, nullptr, {}, ImageProcessing::ResizeKernel::Area);
+		requirePixel(dest, 0, 0, { 17, 91, 203 });
+		requirePixel(dest, 1, 0, { 17, 91, 203 });
+	}
+
 	SECTION("Four channels")
 	{
 		TestImage rgbaSource(2, 2, 4, 4);
@@ -684,12 +732,17 @@ TEST_CASE("Scaled crops match equivalent tightly packed images", "[resize][sourc
 
 		const Rect sourceRect{ 2, 1, 3, 3 };
 		const TestImage packedCrop = tightlyPackedCrop(source, sourceRect);
-		TestImage croppedResult(5, 2, channels, pixelStride, 3, 0x1c);
-		TestImage packedResult(5, 2, channels, pixelStride, 1, 0xe3);
+		// Area: x upscaled, so nearest neighbor runs beside y's area runs
+		for (const auto kernel : { ImageProcessing::ResizeKernel::Auto, ImageProcessing::ResizeKernel::Area })
+		{
+			CAPTURE(static_cast<int>(kernel));
+			TestImage croppedResult(5, 2, channels, pixelStride, 3, 0x1c);
+			TestImage packedResult(5, 2, channels, pixelStride, 1, 0xe3);
 
-		resize(croppedResult, source, sourceRect, nullptr, simdCap);
-		resize(packedResult, packedCrop, {}, nullptr, simdCap);
-		requirePixelsEqual(croppedResult, packedResult);
+			resize(croppedResult, source, sourceRect, nullptr, simdCap, kernel);
+			resize(packedResult, packedCrop, {}, nullptr, simdCap, kernel);
+			requirePixelsEqual(croppedResult, packedResult);
+		}
 	};
 
 	SECTION("RGB32")
@@ -909,6 +962,82 @@ TEST_CASE("Every pixel layout and geometry matches a direct double-precision ref
 			resize(dest, source, {}, nullptr, simdCap);
 			requireResizeMatchesReference(dest, source);
 		}
+	}
+}
+
+TEST_CASE("Area matches hand-derived pixels", "[resize][area][golden]")
+{
+	const auto requireAreaResize = [](uint64_t sourceWidth, uint64_t sourceHeight, std::initializer_list<uint8_t> sourcePixels, uint64_t destWidth,
+		uint64_t destHeight, std::initializer_list<uint8_t> expectedPixels)
+	{
+		TestImage source(sourceWidth, sourceHeight, 1, 1);
+		setPixels(source, sourcePixels);
+		for (const SimdLevel simdLevel : supportedSimdLevels())
+		{
+			CAPTURE(simdLevelName(simdLevel));
+			TestImage dest(destWidth, destHeight, 1, 1);
+			resize(dest, source, {}, nullptr, simdLevel, ImageProcessing::ResizeKernel::Area);
+			requirePixels(dest, expectedPixels);
+		}
+	};
+
+	SECTION("Whole pixels: 2x2 blocks averaged")
+	{
+		requireAreaResize(4, 2, { 10, 20, 30, 50, 30, 40, 70, 90 }, 2, 1, { 25, 60 });
+	}
+
+	SECTION("Fractional coverage: the middle source pixel split between two dest pixels")
+	{
+		// (30 + 90 / 2) / 1.5 and (90 / 2 + 150) / 1.5
+		requireAreaResize(3, 1, { 30, 90, 150 }, 2, 1, { 50, 130 });
+	}
+
+	SECTION("X downscaled, Y upscaled: averaged across, nearest neighbor down")
+	{
+		// Dest rows 0, 1, 2 take source rows 0, 1, 1
+		requireAreaResize(4, 2, { 10, 20, 30, 50, 30, 40, 70, 90 }, 2, 3, { 15, 40, 35, 80, 35, 80 });
+	}
+}
+
+TEST_CASE("Area matches a direct double-precision reference for every pixel layout and geometry", "[resize][area][reference][slow]")
+{
+	std::mt19937 randomEngine(20261213);
+
+	for (const auto& [channels, pixelStride, simdCap] : pixelLayouts())
+	{
+		CAPTURE(+channels, +pixelStride, simdCapName(simdCap));
+		for (const ResizeJob& job : resizeJobs)
+		{
+			if (debugBuild && job.skippedInDebug)
+				continue;
+
+			CAPTURE(job.srcWidth, job.srcHeight, job.destWidth, job.destHeight);
+			TestImage source(job.srcWidth, job.srcHeight, channels, pixelStride);
+			source.alphaKind = AlphaKind::Straight; // Random color may exceed alpha
+			fillLogicalBytes(source, randomEngine);
+
+			TestImage dest(job.destWidth, job.destHeight, channels, pixelStride);
+			resize(dest, source, {}, nullptr, simdCap, ImageProcessing::ResizeKernel::Area);
+			requireResizeMatchesReference(dest, source, ImageProcessing::ResizeKernel::Area);
+		}
+	}
+}
+
+TEST_CASE("Area without a downscaled axis is nearest neighbor", "[resize][area][nearest-neighbor]")
+{
+	std::mt19937 randomEngine(20261214);
+	TestImage source(37, 23, 4, 4);
+	source.alphaKind = AlphaKind::Straight;
+	fillLogicalBytes(source, randomEngine);
+
+	for (const auto& [destWidth, destHeight] : { std::pair<uint64_t, uint64_t>{ 100, 50 }, { 37, 60 }, { 80, 23 } })
+	{
+		CAPTURE(destWidth, destHeight);
+		TestImage areaDest(destWidth, destHeight, 4, 4);
+		resize(areaDest, source, {}, nullptr, {}, ImageProcessing::ResizeKernel::Area);
+		TestImage nearestDest(destWidth, destHeight, 4, 4);
+		resizeNearestNeighbor(nearestDest, source);
+		requireBuffersEqual(areaDest, nearestDest);
 	}
 }
 
@@ -1203,17 +1332,21 @@ TEST_CASE("Parallel resize matches single-threaded results", "[resize][threading
 			source.alphaKind = AlphaKind::Straight; // Random color may exceed alpha
 			fillLogicalBytes(source, randomEngine);
 
-			TestImage serialDest(job.destWidth, job.destHeight, channels, pixelStride);
-			resize(serialDest, source, {}, nullptr, simdCap);
-
-			// Repeated because a race would only manifest probabilistically; the per-pixel sweep runs only to diagnose a mismatch
-			constexpr int iterations = debugBuild ? 3 : 20;
-			for (int iteration = 0; iteration < iterations; ++iteration)
+			for (const auto kernel : { ImageProcessing::ResizeKernel::Auto, ImageProcessing::ResizeKernel::Area })
 			{
-				CAPTURE(iteration);
-				TestImage parallelDest(job.destWidth, job.destHeight, channels, pixelStride);
-				resize(parallelDest, source, {}, &pool, simdCap);
-				requireBuffersEqual(parallelDest, serialDest);
+				CAPTURE(static_cast<int>(kernel));
+				TestImage serialDest(job.destWidth, job.destHeight, channels, pixelStride);
+				resize(serialDest, source, {}, nullptr, simdCap, kernel);
+
+				// Repeated because a race would only manifest probabilistically; the per-pixel sweep runs only to diagnose a mismatch
+				constexpr int iterations = debugBuild ? 3 : 20;
+				for (int iteration = 0; iteration < iterations; ++iteration)
+				{
+					CAPTURE(iteration);
+					TestImage parallelDest(job.destWidth, job.destHeight, channels, pixelStride);
+					resize(parallelDest, source, {}, &pool, simdCap, kernel);
+					requireBuffersEqual(parallelDest, serialDest);
+				}
 			}
 		}
 	}

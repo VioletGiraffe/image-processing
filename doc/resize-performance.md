@@ -238,6 +238,34 @@ and GCC 14.2. The full tables are in the [8500T's](cpu/core-i5-8500t.md) and the
   gain 17-26% whatever the ratio.
 - Upscales, which `Auto` filters with Catmull-Rom in both runs, stay within 2.5%.
 
+### Area against Lanczos3 on downscales
+
+`ResizeKernel::Area` weights each source pixel by the share of it the dest pixel covers, on the downscaled axes, and is
+nearest neighbor on the others. A run spans the dest pixel's footprint: about the downscale ratio plus one taps, against
+Lanczos3's six times the ratio.
+- Its weights are integer overlaps (`AreaTaps`). Overlaps computed in double leave taps of ~1e-16 where a dest edge falls
+  on a source edge, and one such tap lengthens every padded x run of the axis.
+- Quality is a visual call, not measured here: resize-comparison shows "Ours: area" beside the other kernels.
+
+925f366 with Area added, Lanczos3 -> Area, minimum to minimum. PC: MSVC, ten alternating rounds on a P-core, four on an
+E-core alone. Pi: GCC 14.2, three alternating rounds. Full tables in the [12600K's](cpu/core-i5-12600k.md) and the
+[Pi's](cpu/raspberry-pi-4.md) logs, "Area against Lanczos3 on downscales".
+
+| Scenario | P-core | E-core | Pi, GCC |
+|---|---:|---:|---:|
+| 101 MP -> 720p | -58% | -71% | -58% |
+| 24 MP -> 1620x1080 | -50% | -67% | -54% |
+| 21 MP -> 175x117 | -62% | -72% | -64% |
+| 4K -> 1080p RGB32 | -31% | -49% | -53% |
+| 4K -> 1080p RGBA32 | -35% | -43% | -51% |
+| 4K -> 64x64 | -63% | -72% | -61% |
+| 2.8 MP -> 1920x1280 | -25% | -37% | -42% |
+| 1080p -> 240p | -55% | -69% | -54% |
+
+- Every downscale takes 25-63% less time on the P-core, 37-73% on the E-core, 42-64% on the Pi. The mildest gains least.
+- On the P-core every downscale beats `QImage::scaled` with Area: 0.13-0.85 of its time. The opaque 4-byte downscales,
+  1.25-1.75x behind it with Lanczos3, run at 0.59-0.85.
+
 ## What the design rests on
 
 ### Per-instruction-set primitives, not SIMDe (963b54b)
@@ -1430,9 +1458,11 @@ Cortex-A72 runs one 128-bit multiply-add per cycle, and the sum is a fifth more 
 
 Where every x run is padded to 4 taps, 4-float pixels at NEON, AVX2 and AVX take their runs three columns at a time
 (`filterHorizontalRunTriples`), the 256-bit levels over their interleaved row pairs.
-- An upscale's runs start 0 or 1 pixel apart: `buildAxisWeights` places each at `floor(position - 2) + 1`, clamped, with
-  positions under a pixel apart. A triple reads a window of 4 to 6 source pixels per row, each loaded once, where a
+- An upscale's runs start 0 or 1 pixel apart: `SampledTaps::window` places each at `floor(position - 2) + 1`, clamped,
+  with positions under a pixel apart. A triple reads a window of 4 to 6 source pixels per row, each loaded once, where a
   column at a time loads 12.
+- Triples depend on the runs' shape alone, not the kernel: Area's near-unity downscales (1921 -> 1920) and the
+  nearest-neighbor runs of an axis it does not downscale take them too.
 - `buildRunTriples` records each triple in 16 bytes: its first pixel, its two steps as a pattern, and one address of its
   three runs' weights side by side. A body per pattern takes the window's pixels by a compile-time index.
 - Pi, Clang: RGB32 upscales 1.7-3.8% faster, RGBA32 3.1-8.5%. A placement control moved them 0.8% at most, 1.2% on one

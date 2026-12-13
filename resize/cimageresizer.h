@@ -56,6 +56,7 @@ namespace ImageProcessing
 		CatmullRom,
 		Lanczos3,
 		NearestNeighbor, // Each dest pixel copies the source pixel under its centre
+		Area, // A box filter weighting each source pixel by the share of it the dest pixel covers; nearest neighbor on an axis it does not downscale
 	};
 
 	// The instruction sets of the kernels: x64 needs SSE4.1 at least, and ARM64 always has NEON.

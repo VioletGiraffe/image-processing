@@ -76,6 +76,9 @@ Access and per-machine setup are in `AGENTS.local.md`, git-ignored, where it exi
   the plain one's with `extract_kernels.py` before reading its rows as placement.
 - The 12600K's P-core shifts between levels 15-20% apart for hours: compare only within one session.
 - A first-set outlier that does not repeat in a second set is run state: rerun before believing a single set.
+- A P-core and an E-core series run at once (`--pinned P=4 --pinned E=1000`) can collide on memory-bound rows: beside the
+  P-core, the E-core's 1080p -> 4K nearest-neighbor rows read 9.4 ms against 5.6 in most rounds of one build, and 5.7 ms
+  in every round alone (the PC's log, "Area against Lanczos3 on downscales"). Read the E-core from a series run alone.
 - A history scan of one run per revision: adjacent runs flip by the noise both ways. Read a step by the median of three
   revisions on each side, and confirm it with rounds; the fastest of many single runs is no baseline, the noise alone
   puts it low.

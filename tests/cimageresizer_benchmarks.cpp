@@ -114,7 +114,7 @@ namespace
 		}
 	}
 
-	// IMAGE_PROCESSING_BENCHMARK_KERNEL: catmullrom or lanczos3 replaces a scenario's Auto kernel; auto or unset keeps it
+	// IMAGE_PROCESSING_BENCHMARK_KERNEL: catmullrom, lanczos3 or area replaces a scenario's Auto kernel; auto or unset keeps it
 	ImageProcessing::ResizeKernel benchmarkedKernel(ImageProcessing::ResizeKernel scenarioKernel)
 	{
 		if (scenarioKernel != ImageProcessing::ResizeKernel::Auto)
@@ -127,8 +127,10 @@ namespace
 			return ImageProcessing::ResizeKernel::CatmullRom;
 		if (name == "lanczos3")
 			return ImageProcessing::ResizeKernel::Lanczos3;
+		if (name == "area")
+			return ImageProcessing::ResizeKernel::Area;
 
-		FAIL("IMAGE_PROCESSING_BENCHMARK_KERNEL is " << name << ", not auto, catmullrom or lanczos3");
+		FAIL("IMAGE_PROCESSING_BENCHMARK_KERNEL is " << name << ", not auto, catmullrom, lanczos3 or area");
 		return scenarioKernel;
 	}
 
@@ -146,6 +148,8 @@ namespace
 	{
 		const ImageProcessing::ResizeKernel kernel = benchmarkedKernel(scenarioKernel);
 		const bool nearestNeighbor = kernel == ImageProcessing::ResizeKernel::NearestNeighbor;
+		// Area without a downscaled axis takes the nearest-neighbor path too
+		const bool nearestNeighborPath = nearestNeighbor || (kernel == ImageProcessing::ResizeKernel::Area && destWidth >= sourceWidth && destHeight >= sourceHeight);
 
 		// A section per scenario: -c "<scenario name>" runs one
 		SECTION(name)
@@ -172,7 +176,7 @@ namespace
 			if (!controlsOnly)
 			{
 				simdCaps.push_back(std::nullopt);
-				if (withControls && !nearestNeighbor && ImageProcessing::detectedSimdLevel() == SimdLevel::Avx2 && (sourceWidth != destWidth || sourceHeight != destHeight))
+				if (withControls && !nearestNeighborPath && ImageProcessing::detectedSimdLevel() == SimdLevel::Avx2 && (sourceWidth != destWidth || sourceHeight != destHeight))
 					simdCaps.push_back(SimdLevel::Sse41);
 			}
 

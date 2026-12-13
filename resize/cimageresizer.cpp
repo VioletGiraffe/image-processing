@@ -168,6 +168,127 @@ namespace
 		}
 	};
 
+	constexpr int64_t windowClamped = -1;
+
+	// One dest coordinate's taps: foldedWeights[i] applies to source index first + i
+	struct TapWindow
+	{
+		int64_t first;
+		// The window's last source index, or windowClamped where border clamping folded weights into a boundary pixel: such weights repeat at no period
+		int64_t last;
+		// The source index taken where every weight is zero
+		int64_t nearest;
+	};
+
+	// A kernel sampled at the source pixel centres, stretched by 1 / scale when downscaling
+	template <class Kernel>
+	class SampledTaps
+	{
+	public:
+		SampledTaps(uint64_t srcSize, uint64_t dstSize) noexcept :
+			_scale{ static_cast<double>(dstSize) / static_cast<double>(srcSize) },
+			_downscale{ _scale < 1.0 },
+			_support{ _downscale ? (Kernel::radius / _scale) : Kernel::radius },
+			_srcMax{ static_cast<int64_t>(srcSize) - 1 }
+		{
+		}
+
+		[[nodiscard]] size_t longestWindow() const noexcept
+		{
+			return static_cast<size_t>(2.0 * _support) + 2;
+		}
+
+		[[nodiscard]] TapWindow window(uint64_t d, std::vector<double>& foldedWeights) const
+		{
+			const double srcPos = (static_cast<double>(d) + 0.5) / _scale - 0.5;
+			// The first source index nearer than support, where the kernels reach zero
+			const int64_t left = static_cast<int64_t>(std::floor(srcPos - _support)) + 1;
+			const int64_t right = static_cast<int64_t>(std::ceil(srcPos + _support));
+			const int64_t runFirst = std::clamp(left, int64_t{ 0 }, _srcMax);
+			const int64_t runLast = std::clamp(right, int64_t{ 0 }, _srcMax);
+
+			// Border clamping repeats the boundary pixel, so out-of-range weights add into the boundary weight
+			// exactly; folding them here (in double) is what keeps every run contiguous in the source.
+			foldedWeights.assign(static_cast<size_t>(runLast - runFirst) + 1, 0.0);
+			for (int64_t s = left; s <= right; ++s)
+			{
+				const double distance = srcPos - static_cast<double>(s);
+
+				const double weight = _downscale
+					? Kernel::evaluate(distance * _scale) * _scale
+					: Kernel::evaluate(distance);
+
+				foldedWeights[static_cast<size_t>(std::clamp(s, runFirst, runLast) - runFirst)] += weight;
+			}
+
+			return { runFirst, left >= 0 && right <= _srcMax ? right : windowClamped, static_cast<int64_t>(std::lround(srcPos)) };
+		}
+
+	private:
+		double _scale;
+		bool _downscale;
+		double _support;
+		int64_t _srcMax;
+	};
+
+	// A box filter: each source pixel weighted by how much of it the dest pixel covers. Downscales only.
+	// In units of 1 / dstSize source pixels, source pixel s spans [s * dstSize, (s + 1) * dstSize) and dest pixel d spans
+	// [d * srcSize, (d + 1) * srcSize): the overlaps are exact integers, so no weight is a rounding residue where two edges meet.
+	class AreaTaps
+	{
+	public:
+		AreaTaps(uint64_t srcSize, uint64_t dstSize) noexcept : _srcSize{ srcSize }, _dstSize{ dstSize }
+		{
+			// The products in window() fit 64 bits
+			assert(dstSize < srcSize && srcSize <= UINT32_MAX);
+		}
+
+		[[nodiscard]] size_t longestWindow() const noexcept
+		{
+			return static_cast<size_t>(_srcSize / _dstSize) + 2;
+		}
+
+		[[nodiscard]] TapWindow window(uint64_t d, std::vector<double>& foldedWeights) const
+		{
+			const uint64_t coverBegin = d * _srcSize, coverEnd = coverBegin + _srcSize;
+			const uint64_t first = coverBegin / _dstSize, last = (coverEnd - 1) / _dstSize;
+			foldedWeights.resize(static_cast<size_t>(last - first) + 1);
+			for (uint64_t s = first; s <= last; ++s)
+				foldedWeights[static_cast<size_t>(s - first)] = static_cast<double>(std::min((s + 1) * _dstSize, coverEnd) - std::max(s * _dstSize, coverBegin));
+
+			return { static_cast<int64_t>(first), static_cast<int64_t>(last), static_cast<int64_t>(nearestSourcePixel(d, _srcSize, _dstSize)) };
+		}
+
+	private:
+		uint64_t _srcSize;
+		uint64_t _dstSize;
+	};
+
+	// Nearest neighbor as one-tap runs: an axis that Area does not downscale, beside one that it does
+	class NearestTaps
+	{
+	public:
+		NearestTaps(uint64_t srcSize, uint64_t dstSize) noexcept : _srcSize{ srcSize }, _dstSize{ dstSize }
+		{
+		}
+
+		[[nodiscard]] static constexpr size_t longestWindow() noexcept
+		{
+			return 1;
+		}
+
+		[[nodiscard]] TapWindow window(uint64_t d, std::vector<double>& foldedWeights) const
+		{
+			const auto nearest = static_cast<int64_t>(nearestSourcePixel(d, _srcSize, _dstSize));
+			foldedWeights.assign(1, 1.0);
+			return { nearest, nearest, nearest };
+		}
+
+	private:
+		uint64_t _srcSize;
+		uint64_t _dstSize;
+	};
+
 	// An axis under construction: the weights array still grows, so a run holds its weights by index
 	struct IndexedTapRun
 	{
@@ -187,8 +308,8 @@ namespace
 	constexpr size_t weightsSlack = 6;
 
 	// runsStartInOrder: no run starts before an earlier one, at the price of zero weights kept at some runs' start
-	template <class Kernel>
-	[[nodiscard]] inline IndexedAxisWeights buildAxisWeights(uint64_t srcSize, uint64_t dstSize, bool runsStartInOrder)
+	template <class Taps>
+	[[nodiscard]] inline IndexedAxisWeights buildAxisWeights(const Taps& taps, uint64_t srcSize, uint64_t dstSize, bool runsStartInOrder)
 	{
 		IndexedAxisWeights result;
 		result.runs.reserve(dstSize);
@@ -201,9 +322,6 @@ namespace
 			return result;
 		}
 
-		const double scale = static_cast<double>(dstSize) / static_cast<double>(srcSize);
-		const bool downscale = scale < 1.0;
-		const double support = downscale ? (Kernel::radius / scale) : Kernel::radius;
 		const int64_t srcMax = static_cast<int64_t>(srcSize) - 1;
 
 		// Dest coordinates a period apart sample the source at the same sub-pixel phase, periodSourceStep pixels apart.
@@ -212,12 +330,11 @@ namespace
 		const uint64_t sizesGcd = std::gcd(srcSize, dstSize);
 		const uint64_t period = dstSize / sizesGcd;
 		const int64_t periodSourceStep = static_cast<int64_t>(srcSize / sizesGcd);
-		// Per run: its window's last source index, or windowClamped
-		constexpr int64_t windowClamped = -1;
+		// Per run: TapWindow::last
 		std::vector<int64_t> windowEnds;
 		windowEnds.reserve(dstSize);
 
-		result.weights.reserve(std::min(dstSize, 2 * period) * (static_cast<size_t>(2.0 * support) + 2 + AxisWeights::runAlignment - 1));
+		result.weights.reserve(std::min(dstSize, 2 * period) * (taps.longestWindow() + AxisWeights::runAlignment - 1));
 		std::vector<double> foldedWeights;
 
 		for (uint64_t d = 0; d < dstSize; ++d)
@@ -230,27 +347,8 @@ namespace
 				continue;
 			}
 
-			const double srcPos = (static_cast<double>(d) + 0.5) / scale - 0.5;
-			// The first source index nearer than support, where the kernels reach zero
-			const int64_t left = static_cast<int64_t>(std::floor(srcPos - support)) + 1;
-			const int64_t right = static_cast<int64_t>(std::ceil(srcPos + support));
-			const int64_t runFirst = std::clamp(left, int64_t{ 0 }, srcMax);
-			const int64_t runLast = std::clamp(right, int64_t{ 0 }, srcMax);
-			windowEnds.push_back(left >= 0 && right <= srcMax ? right : windowClamped);
-
-			// Border clamping repeats the boundary pixel, so out-of-range weights add into the boundary weight
-			// exactly; folding them here (in double) is what keeps every run contiguous in the source.
-			foldedWeights.assign(static_cast<size_t>(runLast - runFirst) + 1, 0.0);
-			for (int64_t s = left; s <= right; ++s)
-			{
-				const double distance = srcPos - static_cast<double>(s);
-
-				const double weight = downscale
-					? Kernel::evaluate(distance * scale) * scale
-					: Kernel::evaluate(distance);
-
-				foldedWeights[static_cast<size_t>(std::clamp(s, runFirst, runLast) - runFirst)] += weight;
-			}
+			const TapWindow window = taps.window(d, foldedWeights);
+			windowEnds.push_back(window.last);
 
 			// The window's last index lands where the kernels are exactly zero, so most runs carry a dead last tap: zeros at the end are dropped.
 			// Zeros at the start, which a run at a whole-pixel phase has, are dropped unless the runs must start in order: such a run would start after the next one.
@@ -290,14 +388,14 @@ namespace
 			}
 			else
 			{
-				const int64_t trimmedFirst = runFirst + static_cast<int64_t>(runBegin);
-				const int64_t trimmedLast = runFirst + static_cast<int64_t>(runEnd) - 1;
+				const int64_t trimmedFirst = window.first + static_cast<int64_t>(runBegin);
+				const int64_t trimmedLast = window.first + static_cast<int64_t>(runEnd) - 1;
 				std::fill(result.weights.begin() + static_cast<ptrdiff_t>(firstWeight), result.weights.end(), 0.0f);
-				const int64_t nearest = std::clamp(static_cast<int64_t>(std::lround(srcPos)), trimmedFirst, trimmedLast);
+				const int64_t nearest = std::clamp(window.nearest, trimmedFirst, trimmedLast);
 				result.weights[firstWeight + static_cast<size_t>(nearest - trimmedFirst)] = 1.0f;
 			}
 
-			result.runs.push_back(IndexedTapRun{ static_cast<size_t>(runFirst) + runBegin, firstWeight, runEnd - runBegin });
+			result.runs.push_back(IndexedTapRun{ static_cast<size_t>(window.first) + runBegin, firstWeight, runEnd - runBegin });
 		}
 
 		result.weights.resize(result.weights.size() + weightsSlack);
@@ -406,12 +504,18 @@ namespace
 	{
 		if (kernel == ResizeKernel::Auto)
 			kernel = dstSize >= srcSize ? ResizeKernel::CatmullRom : ResizeKernel::Lanczos3;
+		else if (kernel == ResizeKernel::Area && dstSize >= srcSize)
+			kernel = ResizeKernel::NearestNeighbor;
 
-		if (kernel == ResizeKernel::Lanczos3)
-			return buildAxisWeights<Lanczos3Kernel>(srcSize, dstSize, runsStartInOrder);
-
-		assert(kernel == ResizeKernel::CatmullRom);
-		return buildAxisWeights<BicubicKernel>(srcSize, dstSize, runsStartInOrder);
+		switch (kernel)
+		{
+		case ResizeKernel::Lanczos3: return buildAxisWeights(SampledTaps<Lanczos3Kernel>{ srcSize, dstSize }, srcSize, dstSize, runsStartInOrder);
+		case ResizeKernel::Area: return buildAxisWeights(AreaTaps{ srcSize, dstSize }, srcSize, dstSize, runsStartInOrder);
+		case ResizeKernel::NearestNeighbor: return buildAxisWeights(NearestTaps{ srcSize, dstSize }, srcSize, dstSize, runsStartInOrder);
+		default:
+			assert(kernel == ResizeKernel::CatmullRom);
+			return buildAxisWeights(SampledTaps<BicubicKernel>{ srcSize, dstSize }, srcSize, dstSize, runsStartInOrder);
+		}
 	}
 
 	using PixelPremultiplier = void(uint8_t* dest, const uint8_t* source, size_t pixelCount) noexcept;
@@ -660,6 +764,10 @@ namespace
 			copyUnscaledCrop(dest, source, srcRect, pixelStride, simdLevel);
 			return;
 		}
+
+		// Area with neither axis downscaled is nearest neighbor throughout
+		if (kernel == ResizeKernel::Area && srcRect.w <= dest.width && srcRect.h <= dest.height)
+			kernel = ResizeKernel::NearestNeighbor;
 
 		if (kernel == ResizeKernel::NearestNeighbor)
 		{

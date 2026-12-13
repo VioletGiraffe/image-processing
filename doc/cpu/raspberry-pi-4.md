@@ -682,6 +682,45 @@ the same time within a second.
   on either side. Not the environment's length, which the kernel variable changes: a sweep of a padding variable over
   0-32 bytes, two processes each, gave 3.0-3.5 ms in no order.
 
+## Area against Lanczos3 on downscales
+
+925f366 with `ResizeKernel::Area` added (uncommitted), GCC 14.2, Qt 6.12.1, `--kernels lanczos3,area`: three alternating
+rounds without controls, median of same-round ratios / minimum to minimum. "T": with threads. A log of
+`vcgencmd get_throttled` every 5 s read `0x50000` throughout, set before the run, and the CPU at 1.8 GHz in 71 of 72
+samples.
+
+| Scenario | Lanczos3, min ms | Area |
+|---|---:|---:|
+| 101 MP -> 720p RGB32 | 1231.42 | -58.2% / -58.3% |
+| 24 MP -> 1620x1080 RGB32 | 320.02 | -54.2% / -54.3% |
+| 21 MP -> 175x117 RGB32 | 224.42 | -63.2% / -63.8% |
+| 4K -> 1080p RGBA32 | 158.83 | -51.3% / -51.3% |
+| 4K -> 1080p RGB24 | 133.38 | -52.4% / -52.4% |
+| 4K -> 1080p RGB32 | 131.67 | -52.8% / -53.2% |
+| 4K -> 1080p Grayscale8 | 52.65 | -55.8% / -55.8% |
+| 4K -> 1600x900 RGB32 | 120.65 | -52.9% / -53.0% |
+| 4K -> 720p RGB32 | 116.50 | -57.6% / -57.9% |
+| 4K -> 200x113 RGBA32 | 104.02 | -52.4% / -51.4% |
+| 4K -> 200x113 RGB32 | 93.50 | -60.4% / -61.6% |
+| 4K -> 64x64 RGB32 | 91.89 | -62.1% / -61.1% |
+| 2.8 MP -> 1920x1280 RGB32 | 63.70 | -41.6% / -42.0% |
+| 1080p -> 240p RGB32 | 26.75 | -54.3% / -54.3% |
+| 1080p -> 120x68 RGB32 | 22.90 | -61.5% / -61.0% |
+| 256x144 -> 128x72 RGBA32 | 0.66 | -49.5% / -49.2% |
+| 256x144 -> 128x72 RGB32 | 0.54 | -52.4% / -52.2% |
+| 101 MP -> 720p RGB32, T | 406.33 | -49.9% / -49.5% |
+| 24 MP -> 1620x1080 RGB32, T | 95.51 | -39.1% / -40.2% |
+| 4K -> 1080p RGBA32, T | 48.58 | -50.5% / -48.3% |
+| 4K -> 1080p RGB24, T | 37.76 | -47.7% / -46.7% |
+| 4K -> 200x113 RGBA32, T | 36.95 | -58.2% / -58.2% |
+| 4K -> 64x64 RGB32, T | 34.82 | -67.0% / -67.0% |
+| 4K -> 200x113 RGB32, T | 32.76 | -61.2% / -61.0% |
+| 1080p -> 240p RGB32, T | 8.06 | -54.8% / -56.3% |
+
+- The mildest downscale, 2.8 MP -> 1920x1280, gains least: 42%. Every other single-threaded row gains 51-64%.
+- The upscale rows compare Lanczos3's upscale with Area's nearest neighbor: 69-90% less time, not a filter comparison.
+- The native-size and nearest-neighbor rows, the same code in both runs: within 5%.
+
 ## Experiments that lost
 
 **2. An early return and register-held span state in `prepareRun`.** Both together cost 2-5% single-threaded and nothing
