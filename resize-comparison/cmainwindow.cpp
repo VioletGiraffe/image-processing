@@ -21,6 +21,7 @@ DISABLE_COMPILER_WARNINGS
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSettings>
 #include <QShortcut>
 #include <QSlider>
 #include <QSpinBox>
@@ -31,6 +32,7 @@ RESTORE_COMPILER_WARNINGS
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <thread>
 #include <utility>
 
@@ -49,6 +51,8 @@ namespace
 		{ "Text", &TestPatterns::textSample },
 		{ "Edges and lines", &TestPatterns::edgesAndLines },
 	};
+
+	constexpr char kLastImageFolderKey[] = "lastImageFolder";
 
 	[[nodiscard]] QString sizeText(QSize size)
 	{
@@ -116,7 +120,7 @@ CMainWindow::CMainWindow() :
 	_scaleSpin->setRange(0.05, 8.0);
 	_scaleSpin->setSingleStep(0.05);
 	_scaleSpin->setDecimals(2);
-	_scaleSpin->setValue(0.5);
+	_scaleSpin->setValue(0.43);
 	_scaleSpin->setSuffix(QStringLiteral("x"));
 	_scaleSpin->setKeyboardTracking(false); // As the pattern size: each change reruns the comparison
 	connect(_scaleSpin, &QDoubleSpinBox::valueChanged, this, &CMainWindow::runComparison);
@@ -140,12 +144,21 @@ CMainWindow::CMainWindow() :
 	_timingRunsSpin = new QSpinBox;
 	_timingRunsSpin->setRange(2, 99);
 	_timingRunsSpin->setValue(5);
+	_timingRunsSpin->setKeyboardTracking(false); // As the pattern size: each change reruns the comparison
+	connect(_timingRunsSpin, &QSpinBox::valueChanged, this, &CMainWindow::runComparison);
+	_timingRunsSpin->setToolTip(tr("One more run is made than set here, and the two slowest are discarded before taking the median.\n"
+								   "The runs are interleaved: each round times every implementation once."));
 	controls->addWidget(_timingRunsSpin);
 
-	controls->addStretch();
+	// Enter commits, then hands the keys back to the window's shortcuts
+	for (QAbstractSpinBox* spin : std::initializer_list<QAbstractSpinBox*>{ _patternSizeSpin, _scaleSpin, _timingRunsSpin })
+		connect(spin, &QAbstractSpinBox::editingFinished, spin, &QWidget::clearFocus);
+
+	controls->addSpacing(16);
 	auto* runButton = new QPushButton{ tr("Run") };
 	connect(runButton, &QPushButton::clicked, this, &CMainWindow::runComparison);
 	controls->addWidget(runButton);
+	controls->addStretch();
 
 	mainLayout->addLayout(controls);
 
@@ -157,7 +170,7 @@ CMainWindow::CMainWindow() :
 	_flickerButtons = new QButtonGroup{ this };
 	connect(_flickerButtons, &QButtonGroup::idClicked, this, [this](int id) { setFlickerBaseline(static_cast<size_t>(id)); });
 	_flickerButtonRow->addStretch();
-	_flickerButtonRow->addWidget(new QLabel{ tr("Hold a digit to show that image, Space cycles | wheel zooms, drag pans, double-click resets to 100%") });
+	_flickerButtonRow->addWidget(new QLabel{ tr("Hold a digit to show that image, Ctrl+digit selects it, Space cycles | wheel zooms, drag pans, double-click resets to 100%") });
 	flickerLayout->addLayout(_flickerButtonRow);
 	_flickerViewer = new CPixelViewerWidget;
 	connectViewerSync(_flickerViewer);
@@ -226,6 +239,12 @@ CMainWindow::CMainWindow() :
 			_heldFlickerKey = key;
 			showFlickerResult(static_cast<size_t>(i));
 		});
+
+		auto* baselineShortcut = new QShortcut{ QKeySequence{ Qt::CTRL | static_cast<Qt::Key>(key) }, this };
+		connect(baselineShortcut, &QShortcut::activated, this, [this, i] {
+			if (_tabs->currentWidget() == _flickerPage && static_cast<size_t>(i) < _comparison.results.size())
+				setFlickerBaseline(static_cast<size_t>(i));
+		});
 	}
 	auto* cycleShortcut = new QShortcut{ QKeySequence{ Qt::Key_Space }, this };
 	connect(cycleShortcut, &QShortcut::activated, this, [this] {
@@ -257,7 +276,7 @@ void CMainWindow::dropEvent(QDropEvent* e)
 
 void CMainWindow::openImage()
 {
-	const QString path = QFileDialog::getOpenFileName(this, tr("Open image"), QString{},
+	const QString path = QFileDialog::getOpenFileName(this, tr("Open image"), QSettings{}.value(kLastImageFolderKey).toString(),
 		tr("Images (*.png *.jpg *.jpeg *.bmp *.webp *.gif *.tif *.tiff);;All files (*)"));
 	if (!path.isEmpty())
 		loadImageFile(path);
@@ -273,6 +292,8 @@ void CMainWindow::loadImageFile(const QString& path)
 		QMessageBox::warning(this, tr("Resize comparison"), tr("Failed to load %1:\n%2").arg(path, reader.errorString()));
 		return;
 	}
+
+	QSettings{}.setValue(kLastImageFolderKey, QFileInfo{ path }.absolutePath());
 
 	image.convertTo(canonicalFormat(image));
 	_patternCombo->setCurrentIndex(-1);
@@ -368,7 +389,9 @@ void CMainWindow::setFlickerBaseline(size_t index)
 
 void CMainWindow::showFlickerResult(size_t index)
 {
-	_flickerViewer->setImage(_comparison.results[index].image);
+	const ImplementationResult& result = _comparison.results[index];
+	_flickerViewer->setImage(result.image);
+	_flickerViewer->setOverlayText(QStringLiteral("%1 %2").arg(index + 1).arg(result.name));
 }
 
 void CMainWindow::releaseHeldFlickerKey()

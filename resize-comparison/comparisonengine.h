@@ -29,7 +29,7 @@ struct ComparisonInput
 	// Round-trip: downscale the source once (shared by all implementations), have each implementation scale it back up,
 	// and measure the results against the original - the one resize comparison with an objective reference.
 	bool roundTrip = false;
-	int timingRuns = 5; // at least 2: the slowest is discarded
+	int timingRuns = 5; // at least 2: timingRuns + 1 runs are made, and the two slowest discarded
 	CThreadPool* threadPool = nullptr; // null = single-threaded
 };
 

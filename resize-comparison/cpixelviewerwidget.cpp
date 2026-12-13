@@ -115,11 +115,7 @@ void CPixelViewerWidget::paintEvent(QPaintEvent*)
 
 	QString overlay = _overlayText;
 	if (!_image.isNull())
-	{
-		if (!overlay.isEmpty())
-			overlay += QStringLiteral("  |  ");
-		overlay += QStringLiteral("%1%").arg(_zoom * 100.0);
-	}
+		overlay = overlay.isEmpty() ? QStringLiteral("%1%").arg(_zoom * 100.0) : QStringLiteral("%1%  |  %2").arg(_zoom * 100.0).arg(overlay);
 
 	if (!overlay.isEmpty())
 	{

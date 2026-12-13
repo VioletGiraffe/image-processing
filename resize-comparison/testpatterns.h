@@ -16,7 +16,8 @@ namespace TestPatterns
 	// Four quadrants with cell sizes 1, 2, 4 and 8 px: exposes filter phase and pixel-grid alignment.
 	[[nodiscard]] QImage checkerboard(int size);
 
-	// Antialiased text at several sizes: the everyday case where over-sharpening and blur are most visible.
+	// Antialiased text in lines of shrinking pixel size, each labelled with it, down to 6 px: the everyday case where
+	// over-sharpening and blur are most visible, and the size where text stops being legible is easy to read off.
 	[[nodiscard]] QImage textSample(int size);
 
 	// Sharp bars, a line fan and discs over a smooth ramp: step edges against a gradient make ringing stand out.

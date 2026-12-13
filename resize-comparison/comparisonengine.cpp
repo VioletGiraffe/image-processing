@@ -11,6 +11,7 @@ RESTORE_COMPILER_WARNINGS
 #include <algorithm>
 #include <assert.h>
 #include <functional>
+#include <iterator>
 #include <utility>
 
 namespace
@@ -29,7 +30,7 @@ namespace
 
 ComparisonOutput runComparison(const ComparisonInput& input)
 {
-	assert(input.timingRuns >= 2); // One is discarded as the slowest
+	assert(input.timingRuns >= 2); // timingRuns + 1 runs, of which the two slowest are discarded
 
 	ImageProcessing::ParallelForFn parallelFor;
 	if (input.threadPool)
@@ -68,34 +69,42 @@ ComparisonOutput runComparison(const ComparisonInput& input)
 		{ QStringLiteral("Qt fast"), QStringLiteral("Qt fast"), [&] { return src.scaled(outputSize, Qt::IgnoreAspectRatio, Qt::FastTransformation); } },
 	};
 
-	std::vector<double> runTimesMs;
 	for (const auto& implementation : implementations)
 	{
 		ImplementationResult result;
 		result.name = implementation.name;
 		result.shortName = implementation.shortName;
 		result.image = implementation.run(); // Warm-up run, and the displayed result
+		output.results.push_back(std::move(result));
+	}
 
-		// Every run produces a fresh image, so Qt's internal allocation and ours are timed alike
-		runTimesMs.clear();
-		for (int i = 0; i < input.timingRuns; ++i)
+	// Each round times every implementation once: a speed drift over time spreads over all of them, not the first one measured.
+	// Every run produces a fresh image, so Qt's internal allocation and ours are timed alike.
+	std::vector<std::vector<double>> runTimesMs(std::size(implementations));
+	for (int round = 0; round < input.timingRuns + 1; ++round)
+	{
+		for (size_t i = 0; i < std::size(implementations); ++i)
 		{
 			QElapsedTimer timer;
 			timer.start();
-			[[maybe_unused]] const QImage timedResult = implementation.run();
-			runTimesMs.push_back(static_cast<double>(timer.nsecsElapsed()) * 1e-6);
+			[[maybe_unused]] const QImage timedResult = implementations[i].run();
+			runTimesMs[i].push_back(static_cast<double>(timer.nsecsElapsed()) * 1e-6);
 		}
-		std::sort(runTimesMs.begin(), runTimesMs.end());
-		runTimesMs.pop_back(); // The slowest run
-		result.medianMs = runTimesMs[runTimesMs.size() / 2];
+	}
+
+	for (size_t i = 0; i < output.results.size(); ++i)
+	{
+		ImplementationResult& result = output.results[i];
+		std::vector<double>& times = runTimesMs[i];
+		std::sort(times.begin(), times.end());
+		times.resize(times.size() - 2); // The two slowest runs
+		result.medianMs = times[times.size() / 2];
 
 		if (output.hasMetrics())
 		{
 			result.psnrDb = ImageMetrics::psnrDb(result.image, output.groundTruth);
 			result.ssim = ImageMetrics::meanSsim(result.image, output.groundTruth);
 		}
-
-		output.results.push_back(std::move(result));
 	}
 
 	return output;

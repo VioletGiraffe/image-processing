@@ -3,6 +3,7 @@
 #include "compiler/compiler_warnings_control.h"
 
 DISABLE_COMPILER_WARNINGS
+#include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QImage>
 #include <QPainter>
@@ -11,6 +12,7 @@ RESTORE_COMPILER_WARNINGS
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <vector>
 
 namespace
 {
@@ -104,23 +106,54 @@ QImage TestPatterns::textSample(int size)
 
 	QFont font = QGuiApplication::font();
 	const int margin = size / 40;
-	int y = margin;
+	const int contentSize = size - 2 * margin; // width and height
 
-	static constexpr const char sampleLine[] = "The quick brown fox jumps over the lazy dog 0123456789 !@#$%";
-	for (const int pixelSize : { 8, 10, 13, 17, 22, 28, 36 })
+	const auto lineText = [](int pixelSize) {
+		return QStringLiteral("%1 px: The quick brown fox jumps over the lazy dog 0123456789 !@#$%").arg(pixelSize);
+	};
+	const auto lineAdvance = [](int pixelSize) { return pixelSize + pixelSize / 3; };
+
+	// The largest line that fits the width; text width is close enough to proportional to the pixel size
+	static constexpr int measuredPixelSize = 100;
+	font.setPixelSize(measuredPixelSize);
+	const double widthPerPixelSize = QFontMetricsF{ font }.horizontalAdvance(lineText(measuredPixelSize)) / measuredPixelSize;
+	static constexpr int smallestPixelSize = 6;
+	int largestPixelSize = std::max(smallestPixelSize, static_cast<int>(contentSize / widthPerPixelSize));
+
+	// Each line is the previous one scaled by ratio, and at least 1 px smaller; lines past the height are dropped
+	const auto ladder = [&](int firstPixelSize, double ratio) {
+		std::vector<int> pixelSizes;
+		int height = 0;
+		for (int pixelSize = firstPixelSize; pixelSize >= smallestPixelSize;
+			 pixelSize = std::min(pixelSize - 1, static_cast<int>(std::lround(pixelSize * ratio))))
+		{
+			height += lineAdvance(pixelSize);
+			if (height > contentSize)
+				break;
+			pixelSizes.push_back(pixelSize);
+		}
+		return pixelSizes;
+	};
+
+	const auto reachesSmallest = [](const std::vector<int>& pixelSizes) { return !pixelSizes.empty() && pixelSizes.back() == smallestPixelSize; };
+
+	// Where 1 px steps from the widest line leave the height unfilled, the ladder starts larger and its top lines run past the right edge
+	while (reachesSmallest(ladder(largestPixelSize + 1, 1.0)))
+		++largestPixelSize;
+
+	// Otherwise the gentlest ratio whose ladder reaches the smallest size within the height
+	std::vector<int> pixelSizes = ladder(largestPixelSize, 1.0);
+	for (double ratio = 0.995; ratio > 0.5 && !reachesSmallest(pixelSizes); ratio -= 0.005)
+		pixelSizes = ladder(largestPixelSize, ratio);
+
+	int y = margin;
+	for (const int pixelSize : pixelSizes)
 	{
 		font.setPixelSize(pixelSize);
 		p.setFont(font);
-		y += pixelSize + pixelSize / 3;
-		p.drawText(margin, y, QLatin1String(sampleLine));
+		y += lineAdvance(pixelSize);
+		p.drawText(margin, y, lineText(pixelSize));
 	}
-
-	// Fill the rest with a small-print paragraph: dense strokes are where resampling of text breaks down first
-	font.setPixelSize(11);
-	p.setFont(font);
-	y += 22;
-	for (; y < size - margin; y += 15)
-		p.drawText(margin, y, QLatin1String(sampleLine));
 
 	return img;
 }

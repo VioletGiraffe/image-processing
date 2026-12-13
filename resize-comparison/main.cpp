@@ -11,6 +11,7 @@ int main(int argc, char* argv[])
 	qputenv("QT_NO_GUI_THREADPOOL", "1");
 
 	QApplication app{ argc, argv };
+	QApplication::setOrganizationName(QStringLiteral("VioletGiraffe"));
 	QApplication::setApplicationName(QStringLiteral("Resize comparison"));
 
 	CMainWindow window;
