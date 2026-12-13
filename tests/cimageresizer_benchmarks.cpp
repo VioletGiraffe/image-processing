@@ -149,8 +149,6 @@ namespace
 	{
 		const ImageProcessing::ResizeKernel kernel = benchmarkedKernel(scenarioKernel);
 		const bool nearestNeighbor = kernel == ImageProcessing::ResizeKernel::NearestNeighbor;
-		// Area without a downscaled axis takes the nearest-neighbor path too
-		const bool nearestNeighborPath = nearestNeighbor || (kernel == ImageProcessing::ResizeKernel::Area && destWidth >= sourceWidth && destHeight >= sourceHeight);
 
 		// A section per scenario: -c "<scenario name>" runs one
 		SECTION(name)
@@ -177,7 +175,7 @@ namespace
 			if (!controlsOnly)
 			{
 				simdCaps.push_back(std::nullopt);
-				if (withControls && !nearestNeighborPath && ImageProcessing::detectedSimdLevel() == SimdLevel::Avx2 && (sourceWidth != destWidth || sourceHeight != destHeight))
+				if (withControls && !nearestNeighbor && ImageProcessing::detectedSimdLevel() == SimdLevel::Avx2 && (sourceWidth != destWidth || sourceHeight != destHeight))
 					simdCaps.push_back(SimdLevel::Sse41);
 			}
 

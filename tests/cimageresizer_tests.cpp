@@ -344,23 +344,16 @@ namespace
 		return result;
 	}
 
-	// Area in double: each source pixel [s, s + 1) weighted by its overlap with the dest pixel's footprint; nearest neighbor where the axis is not downscaled
+	// Area in double, downscales only: each source pixel [s, s + 1) weighted by its overlap with the dest pixel's footprint
 	[[nodiscard]] ReferenceAxisWeights buildReferenceAreaAxisWeights(uint64_t sourceSize, uint64_t destSize)
 	{
+		REQUIRE(destSize < sourceSize);
 		ReferenceAxisWeights result;
 		result.reserve(destSize);
 
 		const double footprint = static_cast<double>(sourceSize) / static_cast<double>(destSize);
 		for (uint64_t destCoordinate = 0; destCoordinate < destSize; ++destCoordinate)
 		{
-			if (destSize >= sourceSize)
-			{
-				// One rounding, in the division: a centre exactly on a pixel edge is not rounded below it
-				const double centre = (static_cast<double>(destCoordinate) + 0.5) * static_cast<double>(sourceSize) / static_cast<double>(destSize);
-				result.push_back({ ReferenceTap{ static_cast<uint64_t>(std::floor(centre)), 1.0 } });
-				continue;
-			}
-
 			const double begin = static_cast<double>(destCoordinate) * footprint;
 			const double end = begin + footprint;
 			std::vector<ReferenceTap> taps;
@@ -377,10 +370,12 @@ namespace
 		return result;
 	}
 
+	// Area filters an axis it does not downscale as Auto does
 	[[nodiscard]] ReferenceAxisWeights buildReferenceAxisWeights(uint64_t sourceSize, uint64_t destSize, ImageProcessing::ResizeKernel kernel)
 	{
 		REQUIRE((kernel == ImageProcessing::ResizeKernel::Auto || kernel == ImageProcessing::ResizeKernel::Area));
-		return kernel == ImageProcessing::ResizeKernel::Area ? buildReferenceAreaAxisWeights(sourceSize, destSize) : buildReferenceAxisWeights(sourceSize, destSize);
+		const bool area = kernel == ImageProcessing::ResizeKernel::Area && destSize < sourceSize;
+		return area ? buildReferenceAreaAxisWeights(sourceSize, destSize) : buildReferenceAxisWeights(sourceSize, destSize);
 	}
 
 	// Straight color is filtered premultiplied
@@ -732,7 +727,7 @@ TEST_CASE("Scaled crops match equivalent tightly packed images", "[resize][sourc
 
 		const Rect sourceRect{ 2, 1, 3, 3 };
 		const TestImage packedCrop = tightlyPackedCrop(source, sourceRect);
-		// Area: x upscaled, so nearest neighbor runs beside y's area runs
+		// Area: x upscaled, so Catmull-Rom runs beside y's area runs
 		for (const auto kernel : { ImageProcessing::ResizeKernel::Auto, ImageProcessing::ResizeKernel::Area })
 		{
 			CAPTURE(static_cast<int>(kernel));
@@ -992,10 +987,11 @@ TEST_CASE("Area matches hand-derived pixels", "[resize][area][golden]")
 		requireAreaResize(3, 1, { 30, 90, 150 }, 2, 1, { 50, 130 });
 	}
 
-	SECTION("X downscaled, Y upscaled: averaged across, nearest neighbor down")
+	SECTION("X downscaled, Y upscaled: averaged across, Catmull-Rom down")
 	{
-		// Dest rows 0, 1, 2 take source rows 0, 1, 1
-		requireAreaResize(4, 2, { 10, 20, 30, 50, 30, 40, 70, 90 }, 2, 3, { 15, 40, 35, 80, 35, 80 });
+		// Rows averaged across: { 15, 40 } and { 35, 80 }
+		// Catmull-Rom from 2 rows to 3, taps past the border clamped: dest rows 0 and 2 weigh their nearer row 1.0579 and the other -0.0579, dest row 1 each row 0.5
+		requireAreaResize(4, 2, { 10, 20, 30, 50, 30, 40, 70, 90 }, 2, 3, { 14, 38, 25, 60, 36, 82 });
 	}
 }
 
@@ -1023,7 +1019,7 @@ TEST_CASE("Area matches a direct double-precision reference for every pixel layo
 	}
 }
 
-TEST_CASE("Area without a downscaled axis is nearest neighbor", "[resize][area][nearest-neighbor]")
+TEST_CASE("Area without a downscaled axis matches Auto", "[resize][area]")
 {
 	std::mt19937 randomEngine(20261214);
 	TestImage source(37, 23, 4, 4);
@@ -1035,9 +1031,9 @@ TEST_CASE("Area without a downscaled axis is nearest neighbor", "[resize][area][
 		CAPTURE(destWidth, destHeight);
 		TestImage areaDest(destWidth, destHeight, 4, 4);
 		resize(areaDest, source, {}, nullptr, {}, ImageProcessing::ResizeKernel::Area);
-		TestImage nearestDest(destWidth, destHeight, 4, 4);
-		resizeNearestNeighbor(nearestDest, source);
-		requireBuffersEqual(areaDest, nearestDest);
+		TestImage autoDest(destWidth, destHeight, 4, 4);
+		resize(autoDest, source);
+		requireBuffersEqual(areaDest, autoDest);
 	}
 }
 

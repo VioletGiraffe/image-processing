@@ -264,31 +264,6 @@ namespace
 		uint64_t _dstSize;
 	};
 
-	// Nearest neighbor as one-tap runs: an axis that Area does not downscale, beside one that it does
-	class NearestTaps
-	{
-	public:
-		NearestTaps(uint64_t srcSize, uint64_t dstSize) noexcept : _srcSize{ srcSize }, _dstSize{ dstSize }
-		{
-		}
-
-		[[nodiscard]] static constexpr size_t longestWindow() noexcept
-		{
-			return 1;
-		}
-
-		[[nodiscard]] TapWindow window(uint64_t d, std::vector<double>& foldedWeights) const
-		{
-			const auto nearest = static_cast<int64_t>(nearestSourcePixel(d, _srcSize, _dstSize));
-			foldedWeights.assign(1, 1.0);
-			return { nearest, nearest, nearest };
-		}
-
-	private:
-		uint64_t _srcSize;
-		uint64_t _dstSize;
-	};
-
 	// An axis under construction: the weights array still grows, so a run holds its weights by index
 	struct IndexedTapRun
 	{
@@ -505,13 +480,12 @@ namespace
 		if (kernel == ResizeKernel::Auto)
 			kernel = dstSize >= srcSize ? ResizeKernel::CatmullRom : ResizeKernel::Lanczos3;
 		else if (kernel == ResizeKernel::Area && dstSize >= srcSize)
-			kernel = ResizeKernel::NearestNeighbor;
+			kernel = ResizeKernel::CatmullRom;
 
 		switch (kernel)
 		{
 		case ResizeKernel::Lanczos3: return buildAxisWeights(SampledTaps<Lanczos3Kernel>{ srcSize, dstSize }, srcSize, dstSize, runsStartInOrder);
 		case ResizeKernel::Area: return buildAxisWeights(AreaTaps{ srcSize, dstSize }, srcSize, dstSize, runsStartInOrder);
-		case ResizeKernel::NearestNeighbor: return buildAxisWeights(NearestTaps{ srcSize, dstSize }, srcSize, dstSize, runsStartInOrder);
 		default:
 			assert(kernel == ResizeKernel::CatmullRom);
 			return buildAxisWeights(SampledTaps<BicubicKernel>{ srcSize, dstSize }, srcSize, dstSize, runsStartInOrder);
@@ -764,10 +738,6 @@ namespace
 			copyUnscaledCrop(dest, source, srcRect, pixelStride, simdLevel);
 			return;
 		}
-
-		// Area with neither axis downscaled is nearest neighbor throughout
-		if (kernel == ResizeKernel::Area && srcRect.w <= dest.width && srcRect.h <= dest.height)
-			kernel = ResizeKernel::NearestNeighbor;
 
 		if (kernel == ResizeKernel::NearestNeighbor)
 		{

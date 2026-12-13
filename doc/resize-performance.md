@@ -242,12 +242,15 @@ and GCC 14.2. The full tables are in the [8500T's](cpu/core-i5-8500t.md) and the
 
 ### Area against Lanczos3 on downscales
 
-`ResizeKernel::Area` weights each source pixel by the share of it the dest pixel covers, on the downscaled axes, and is
-nearest neighbor on the others. A run spans the dest pixel's footprint: about the downscale ratio plus one taps, against
+`ResizeKernel::Area` weights each source pixel by the share of it the dest pixel covers, on the downscaled axes, and
+filters the others with Catmull-Rom, as `Auto`. A run spans the dest pixel's footprint: about the downscale ratio plus one taps, against
 Lanczos3's six times the ratio.
 - Its weights are integer overlaps (`AreaTaps`). Overlaps computed in double leave taps of ~1e-16 where a dest edge falls
   on a source edge, and one such tap lengthens every padded x run of the axis.
 - Quality is a visual call, not measured here: resize-comparison shows "Ours: area" beside the other kernels.
+- `QImage::scaled` with `Qt::SmoothTransformation` downscales the same way (`qimagescale.cpp`, Imlib2's smoothscale):
+  coverage weights in 14-bit fixed point, `qimageCalcApoints`. resize-comparison shows the two outputs alike. The
+  upscales differ: Area's is Catmull-Rom.
 
 925f366 with Area added, Lanczos3 -> Area, minimum to minimum. PC: MSVC, ten alternating rounds on a P-core, four on an
 E-core alone. Pi: GCC 14.2, three alternating rounds. Full tables in the [12600K's](cpu/core-i5-12600k.md) and the
@@ -1463,8 +1466,7 @@ Where every x run is padded to 4 taps, 4-float pixels at NEON, AVX2 and AVX take
 - An upscale's runs start 0 or 1 pixel apart: `SampledTaps::window` places each at `floor(position - 2) + 1`, clamped,
   with positions under a pixel apart. A triple reads a window of 4 to 6 source pixels per row, each loaded once, where a
   column at a time loads 12.
-- Triples depend on the runs' shape alone, not the kernel: Area's near-unity downscales (1921 -> 1920) and the
-  nearest-neighbor runs of an axis it does not downscale take them too.
+- Triples depend on the runs' shape alone, not the kernel: Area's near-unity downscales (1921 -> 1920) take them too.
 - `buildRunTriples` records each triple in 16 bytes: its first pixel, its two steps as a pattern, and one address of its
   three runs' weights side by side. A body per pattern takes the window's pixels by a compile-time index.
 - Pi, Clang: RGB32 upscales 1.7-3.8% faster, RGBA32 3.1-8.5%. A placement control moved them 0.8% at most, 1.2% on one
