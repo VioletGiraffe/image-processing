@@ -836,6 +836,106 @@ carried row, before row-major sums and strips.
   +2.4%.
 - Grayscale8 loses at 1.1x, 1.25x, 1.75x and 2.5x.
 
+Column windows of 2-8 taps with their taps written out against 6596ba3, the threshold in place (2.8 MP -> 1920x1280 on
+the float path in both). Three alternating rounds; 51 samples, all `throttled=0x0` at 1.8 GHz:
+
+| Scenario | 6596ba3, min ms | Taps written out |
+|---|---:|---:|
+| 101 MP -> 720p RGB32 | 179.40 | +2.9% / +2.8% |
+| 24 MP -> 1620x1080 RGB32 | 88.27 | -4.4% / -4.3% |
+| 21 MP -> 175x117 RGB32 | 26.11 | +0.6% / +0.5% |
+| 4K -> 1080p RGBA32 | 44.23 | -7.6% / -7.6% |
+| 4K -> 1080p RGB24 | 32.54 | -6.4% / -6.4% |
+| 4K -> 1080p RGB32 | 31.22 | -8.6% / -9.7% |
+| 4K -> 1080p Grayscale8 | 15.09 | +8.9% / +7.9% |
+| 4K -> 1600x900 RGB32 | 42.22 | -7.6% / -8.1% |
+| 4K -> 720p RGB32 | 27.31 | -13.6% / -13.3% |
+| 4K -> 200x113 RGBA32 | 17.98 | +2.2% / +2.4% |
+| 4K -> 200x113 RGB32 | 11.69 | +2.9% / +2.9% |
+| 4K -> 64x64 RGB32 | 10.19 | +1.6% / +1.8% |
+| 1080p -> 240p RGB32 | 5.55 | +2.6% / +2.3% |
+| 1080p -> 120x68 RGB32 | 3.01 | +1.7% / -0.1% |
+| 256x144 -> 128x72 RGBA32 | 0.19 | -4.8% / -5.8% |
+| 256x144 -> 128x72 RGB32 | 0.15 | -10.0% / -10.0% |
+| 101 MP -> 720p RGB32, T | 181.62 | +0.2% / +2.5% |
+| 24 MP -> 1620x1080 RGB32, T | 36.64 | +11.7% / +13.8% |
+| 4K -> 1080p RGBA32, T | 13.91 | +13.4% / +13.4% |
+| 4K -> 1080p RGB24, T | 12.26 | -5.1% / -4.2% |
+| 4K -> 200x113 RGBA32, T | 14.87 | -0.4% / +2.5% |
+| 4K -> 200x113 RGB32, T | 13.55 | +1.3% / +1.3% |
+| 4K -> 64x64 RGB32, T | 12.01 | +0.4% / +0.4% |
+| 1080p -> 240p RGB32, T | 2.82 | +8.0% / +7.8% |
+
+- Single-threaded, 2x-3x per axis 5-14% less time, 24 MP 4%; the windows longer than 8 taps +0.5% to +3%.
+- Grayscale8, whose windows keep the loop, 8-9% slower in every round: its horizontal stage is now a call through the
+  window-length table, its code otherwise unchanged.
+- With threads, 24 MP, 4K -> 1080p RGBA32 and 1080p -> 240p 8-13% slower in every round, 4K -> 1080p RGB24 5% faster.
+  The upscales and nearest neighbor read -2% to +2%.
+
+The same against Clang 22 builds of both, in one run of four builds, each against GCC's 6596ba3; three alternating rounds,
+105 samples, all `throttled=0x0` at 1.8 GHz. The GCC columns repeat the run above within 3 points.
+
+| Scenario | GCC 6596ba3, min ms | GCC, taps written out | Clang 6596ba3 | Clang, taps written out |
+|---|---:|---:|---:|---:|
+| 101 MP -> 720p RGB32 | 179.32 | +3.1% | +4.0% | +4.5% |
+| 24 MP -> 1620x1080 RGB32 | 87.95 | -4.5% | +5.2% | -4.4% |
+| 21 MP -> 175x117 RGB32 | 26.16 | +0.0% | +1.0% | +0.9% |
+| 4K -> 1080p RGBA32 | 44.03 | -6.9% | +0.6% | -11.3% |
+| 4K -> 1080p RGB24 | 33.00 | -5.8% | +13.0% | +8.3% |
+| 4K -> 1080p RGB32 | 31.36 | -8.9% | +0.3% | -18.1% |
+| 4K -> 1080p Grayscale8 | 15.21 | +8.3% | +13.7% | -6.2% |
+| 4K -> 1600x900 RGB32 | 42.18 | -8.5% | +13.5% | -2.0% |
+| 4K -> 720p RGB32 | 27.46 | -14.2% | +18.1% | -20.3% |
+| 4K -> 200x113 RGBA32 | 18.07 | +1.0% | +8.7% | +8.0% |
+| 4K -> 200x113 RGB32 | 11.81 | +1.4% | +4.1% | +3.1% |
+| 4K -> 64x64 RGB32 | 10.30 | -0.5% | +1.1% | +2.7% |
+| 2.8 MP -> 1920x1280 RGB32 (float path) | 37.17 | +0.3% | -10.4% | -10.2% |
+| 1080p -> 240p RGB32 | 5.55 | -0.1% | +9.0% | -3.8% |
+| 1080p -> 120x68 RGB32 | 3.01 | +0.9% | +3.5% | +3.9% |
+| 256x144 -> 128x72 RGBA32 | 0.20 | -6.7% | +3.2% | -9.3% |
+| 256x144 -> 128x72 RGB32 | 0.15 | -8.7% | +0.4% | -16.8% |
+| 24 MP -> 1620x1080 RGB32, T | 37.55 | +9.7% | -0.3% | -1.7% |
+| 4K -> 1080p RGBA32, T | 13.87 | +10.5% | -1.4% | -3.1% |
+| 4K -> 1080p RGB24, T | 12.38 | -6.3% | -0.5% | -9.4% |
+| 1080p -> 240p RGB32, T | 2.81 | +8.0% | -0.2% | +0.5% |
+| 4K -> 64x64 RGB32, T | 12.22 | -0.0% | +0.1% | +1.8% |
+| 101 MP -> 720p RGB32, T | 184.40 | +0.2% | +1.1% | +1.2% |
+
+- Clang's window loop is the slower one: Clang's 6596ba3 takes 13-18% more time than GCC's on 4K -> 1600x900, 720p,
+  RGB24 and Grayscale8. Its taps written out gain 9-33% against its own loop, 4K -> 720p 33%.
+- Written out, Clang leads GCC on 4K -> 720p, RGB32, RGBA32, 256x144 and Grayscale8, and loses no threaded row; GCC leads
+  on 4K -> 1600x900 and RGB24.
+- `perf annotate`, Grayscale8: in both GCC builds the 1-channel window loop takes most of `resizeAreaRows<1,1>`'s samples.
+  With the taps written out for the other layouts, GCC puts two alignment `nop`s on each dest pixel's path into the tap
+  loop, 8% of the function's samples; 6596ba3 has none. The loop's instructions are otherwise the same.
+- `perf annotate`, 4K -> 1080p RGBA32 with threads: the vertical sums' loop is the same in both GCC builds; the 2-tap
+  windows run in their own function, 27% of the two functions' samples.
+
+The windows dispatched through a switch on the window length, inline in `resizeAreaRows`, in place of the table of
+function pointers; GCC, against 6596ba3, three alternating rounds, 77 samples, all `throttled=0x0` at 1.8 GHz:
+
+| Scenario | 6596ba3, min ms | Table | Switch |
+|---|---:|---:|---:|
+| 101 MP -> 720p RGB32 | 180.04 | +2.9% | +1.7% |
+| 24 MP -> 1620x1080 RGB32 | 88.50 | -4.3% | -5.8% |
+| 4K -> 1080p RGBA32 | 44.99 | -9.1% | -9.8% |
+| 4K -> 1080p RGB24 | 32.85 | -4.8% | -11.1% |
+| 4K -> 1080p RGB32 | 31.40 | -10.6% | -10.4% |
+| 4K -> 1080p Grayscale8 | 15.14 | +8.5% | +7.8% |
+| 4K -> 1600x900 RGB32 | 42.25 | -9.1% | -5.0% |
+| 4K -> 720p RGB32 | 27.49 | -14.3% | -15.9% |
+| 1080p -> 240p RGB32 | 5.53 | +2.1% | -5.7% |
+| 256x144 -> 128x72 RGB32 | 0.16 | -11.8% | -10.8% |
+| 24 MP -> 1620x1080 RGB32, T | 37.80 | +13.1% | +3.2% |
+| 4K -> 1080p RGBA32, T | 14.03 | +7.9% | -2.7% |
+| 4K -> 1080p RGB24, T | 12.69 | -5.7% | -12.4% |
+| 1080p -> 240p RGB32, T | 2.83 | +7.5% | +0.8% |
+| 101 MP -> 720p RGB32, T | 182.61 | +2.9% | +1.8% |
+
+- The table's threaded losses are gone: -3% to +3%. RGB24 gains 6 more points on one thread and with threads,
+  1080p -> 240p 8; 4K -> 1600x900 4 fewer.
+- The table build repeats its losses for the third time. Grayscale8 is unchanged.
+
 ## Experiments that lost
 
 **2. An early return and register-held span state in `prepareRun`.** Both together cost 2-5% single-threaded and nothing

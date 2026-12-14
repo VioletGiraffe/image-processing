@@ -271,7 +271,7 @@ E-core alone. Pi: GCC 14.2, three alternating rounds. Full tables in the [12600K
 - On the P-core every downscale beats `QImage::scaled` with Area: 0.13-0.85 of its time. The opaque 4-byte downscales,
   1.25-1.75x behind it with Lanczos3, run at 0.59-0.85.
 - Since then, downscales of 1.5 source pixels per dest pixel and more take Area's integer path: 14-54% less time again on
-  the P-core, 26-70% on the Pi ("Area's integer path on downscales"). The figures above predate it.
+  the P-core, 20-66% on the E-core, 26-70% on the Pi ("Area's integer path on downscales"). The figures above predate it.
 
 ## What the design rests on
 
@@ -1511,23 +1511,26 @@ divides by 255. The tests compare against a double-precision reference, which by
 
 Against the float path at 88053f6 (the PC's and the Pi's logs, "Area's integer path"):
 
-| Scenario | P-core | P-cores, T | Pi, GCC | Pi, GCC, T |
-|---|---:|---:|---:|---:|
-| 101 MP -> 720p | -40% | -1% | -65% | -11% |
-| 24 MP -> 1620x1080 | -31% | -18% | -40% | -38% |
-| 21 MP -> 175x117 | -38% | - | -69% | - |
-| 4K -> 1080p RGB32 | -28% | - | -49% | - |
-| 4K -> 1080p RGBA32 | -30% | -14% | -42% | -45% |
-| 4K -> 1600x900 | -14% | - | -26% | - |
-| 4K -> 200x113 RGB32 | -48% | -39% | -67% | +6% |
-| 4K -> 64x64 | -37% | -24% | -70% | +10% |
-| 1080p -> 120x68 | -54% | - | -67% | - |
+| Scenario | P-core | P-cores, T | E-core | Pi, GCC | Pi, GCC, T |
+|---|---:|---:|---:|---:|---:|
+| 101 MP -> 720p | -40% | -1% | -53% | -65% | -11% |
+| 24 MP -> 1620x1080 | -31% | -18% | -28% | -40% | -38% |
+| 21 MP -> 175x117 | -38% | - | -66% | -69% | - |
+| 4K -> 1080p RGB32 | -28% | - | -28% | -49% | - |
+| 4K -> 1080p RGBA32 | -30% | -14% | -34% | -42% | -45% |
+| 4K -> 1600x900 | -14% | - | -1% | -26% | - |
+| 4K -> 200x113 RGB32 | -48% | -39% | -58% | -67% | +6% |
+| 4K -> 64x64 | -37% | -24% | -62% | -70% | +10% |
+| 1080p -> 120x68 | -54% | - | -54% | -67% | - |
 
-- Every downscale on the integer path takes 14-54% less time single-threaded on the P-core, 26-70% on the Pi; 4K -> 1080p,
-  the 2x that had gained least from Area's weights on the P-core, 28-31%.
-- With threads the PC's rows are level to 40% faster. The Pi's 4K -> 64x64 and 4K -> 200x113 RGB32 lose 6-10% (open
-  lead 34).
-- Grayscale8 is not a goal: 7% less time at 4K -> 1080p on the P-core, 34% on the Pi.
+- Every downscale on the integer path takes 14-54% less time single-threaded on the P-core, 20-66% on the E-core, 26-70%
+  on the Pi; 4K -> 1080p, the 2x that had gained least from Area's weights on the P-core, 28-31%. The E-core's
+  4K -> 1600x900 is the exception: level, until the windows' taps were written out ("Area's column windows of one length").
+- With threads the PC's P-core rows are level to 40% faster. The Pi's 4K -> 64x64 and 4K -> 200x113 RGB32 lose 6-10%
+  (open lead 34). The four E-cores' threaded runs land at one of two levels in both builds (the PC's log).
+- Grayscale8 is not a goal: 7% less time at 4K -> 1080p on the P-core, 21% on the E-core, 34% on the Pi.
+- The table predates the windows with their taps written out ("Area's column windows of one length"): on the PC they took
+  4-30% more off the rows of 2x-4.5x per axis.
 
 The threshold comes from a sweep of 1080p to 1.1x-3x smaller per axis (both logs):
 - 1.1x per axis, 1.21 source pixels per dest pixel: slower than the float path, RGB32 and RGBA32 +8% and +19% on the
@@ -1553,8 +1556,18 @@ Every dest column's window spans the axis's longest footprint, zero-padded, the 
 (`buildAreaColumnWindows`). A window that would pass the source's end starts earlier, its leading taps 0.
 - Against a window per dest column, RGB32 and RGBA32 on the P-core: 1-13 points faster at 1.25x, 1.5x and 2x-3x per axis,
   16 slower at 1.1x, 2-7 slower at 1.75x (the PC's log).
-- The cost is the longest footprint in every window: 4K -> 1600x900, 4 taps at 2.4x, gains least of the strong
-  downscales (open lead 36).
+- The cost is the longest footprint in every window: 4K -> 1600x900, 4 taps at 2.4x, gained least of the strong
+  downscales with the window's loop.
+
+Windows of 2-8 taps at 3 or more channels have a horizontal stage compiled for their length, the taps written out
+(`filterAreaColumnsIntoDestOfAnyLength`). In a loop, MSVC's AVX2 code takes the taps after the first in fours, the rest one per pass of
+7 instructions: a 4-tap window was 38 instructions.
+- Against the loop on the P-core and the E-core, AVX2 and SSE4.1: 2x-3x per axis 8-30% less time, 4K -> 1600x900 16-30%;
+  24 MP (3.7x) and 1080p -> 240p (4.5x) 4-12% (the PC's log, "Area's integer path").
+- The Pi, GCC: 2x-3x 5-16% less time, with threads level to 12% less. Through a table of function pointers, three
+  threaded rows lost 8-13% under GCC; the switch takes them to -3% to +3% (the Pi's log). Clang lost nothing either way.
+- Longer windows keep the loop. The 7 lengths add about 470 KB to the test binary, all four levels' kernels, 75 KB to
+  the Pi's.
 
 4-byte pixels go from the windows' sums to bytes in registers, 8 dest pixels at a time (`filterAreaColumnsIntoRow`):
 7-14 points faster than a row of dest values at 1.1x-2.5x per axis on the P-core, 1-4 at 3x. The other layouts write
@@ -1811,6 +1824,12 @@ carry fit the ring budget of the float path's strips (`areaStripWidthFor`, "Colu
     against the float path, 4K -> 64x64, +24%, the 4K -> 200x113 rows, +20% and +25%, and 4K -> 1080p RGBA32; the other
     threaded rows were level or faster. One throttle sample of 83 read 600 MHz
     in that run.
+45. **Area's column windows by tap pairs at AVX and AVX2** (12600K, not committed): taps t and t+1 of a window in one
+    `Floats8`, its halves summed once per window, in place of a `Floats4` multiply-add per tap. Against the committed
+    form, P-core and E-core: 4K -> 1600x900 10-15% faster, 4K -> 64x64 2-3%; RGB24 5-15% slower, most other downscales
+    0.5-7% (the PC's log, "Area's integer path"). MSVC's AVX2 listings put the difference in the loop's shape, not its
+    width: a 4-tap window 38 instructions, 31 with tap pairs, whose loop is not unrolled; a 5-tap one 30, 39 with tap
+    pairs. Windows with their taps written out followed ("Area's column windows of one length").
 
 ## Open leads
 
@@ -2079,10 +2098,18 @@ carry fit the ring budget of the float path's strips (`areaStripWidthFor`, "Colu
     - On the Pi the same change gains 29-36 points on 4K -> 64x64, 4K -> 200x113 RGB32, 21 MP -> 175x117 and
       1080p -> 120x68, is level on 101 MP and 24 MP, and costs 4K -> 720p 10.
     - Untried: rows side by side on x64, row-major sums at NEON; a row count from which to sum row-major.
-36. **Area's fixed column windows at 2.4x:** 4K -> 1600x900 takes 14% less time than the float path on the P-core and 26%
-    on the Pi, the least of the strong downscales; every window takes the axis's longest footprint, 4 taps there
-    ("Area's column windows of one length"). A window length per column phase is untried.
+36. **Area's written-out windows, GCC against Clang on the Pi:** with the table dispatch, Clang's build led GCC's by 4-9
+    points on 4K -> 720p, RGB32, RGBA32 and 256x144, GCC's led on 4K -> 1600x900 and RGB24 (the Pi's log, "Area's
+    integer path"). Clang loads a window's two adjacent 4-float pixels with one `ldp q`; GCC computes two addresses and
+    loads twice: 98 against 108 instructions per 8 dest pixels at 2 taps. Untried: the adjacent pixels loaded as a pair
+    in the source, and Clang measured with the switch dispatch.
+    - Grayscale8, 9% slower under GCC with the windows of the other layouts written out: GCC put two alignment `nop`s on
+      each dest pixel's path into the 1-channel tap loop. Untried: the 1- and 2-channel windows' taps written out too.
+      Grayscale is the lowest priority.
 37. **The Pi's 1.75x per axis:** RGB32 8.5% and RGBA32 2.4% slower than the float path, where 1.5x and 2x take 18-41% less
     time (the Pi's log, ratio sweep). Inside the threshold. Unprofiled; the sweep predates row-major sums and strips.
 38. **The threshold's mild end on the Pi:** 2.8 MP -> 1920x1280, 1.07x per axis, takes 15% less time on the integer path,
     where the sweep's 1.1x takes 34% more (the Pi's log). The threshold sends both to the float path. Unexplained.
+39. **Threads on the four E-cores alone:** in both builds of Area's A/B, each run's time sits at one of two levels, up to
+    2x apart, and 1080p -> 240p takes its single-threaded time (the PC's log, "Area's integer path"). Worker count and
+    placement under an E-core-only affinity mask are unchecked.

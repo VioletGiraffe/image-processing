@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <type_traits>
+#include <utility>
 
 // The float equality tests are exact-zero checks by design
 DISABLE_CLANG_GCC_WARNING("-Wfloat-equal")
@@ -367,45 +368,72 @@ namespace ImageProcessing::Detail::IMAGE_PROCESSING_SIMD_LEVEL
 			}
 		}
 
+		// A window's length: WindowTaps where the window has a horizontal stage compiled for that length, columns.taps where WindowTaps is 0
+		template <size_t WindowTaps>
+		[[nodiscard]] IMAGE_PROCESSING_SIMD_INLINE size_t areaWindowLength(const AreaColumnWindows& columns) noexcept
+		{
+			assert(WindowTaps == 0 || WindowTaps == columns.taps);
+			return WindowTaps != 0 ? WindowTaps : columns.taps;
+		}
+
+		// areaWindowSum's taps written out: MSVC keeps a loop over a known count as a loop
+		template <size_t... Taps>
+		IMAGE_PROCESSING_SIMD_INLINE Floats4 areaWindowSumOfTaps(const float* pixelValues, const float* weights, size_t pixelStride, std::index_sequence<0, Taps...>) noexcept
+		{
+			Floats4 sum = mul(loadFloats4(pixelValues), broadcastFloats4(weights[0]));
+			((sum = mulAdd(loadFloats4(pixelValues + Taps * pixelStride), broadcastFloats4(weights[Taps]), sum)), ...);
+			return sum;
+		}
+
 		// One column window over column values of 3 or more channels, pixelStride floats a pixel, as one Floats4: a 3-float pixel's 4th lane
 		// is the next pixel's first float, or areaColumnSlack's. first: the window's first pixel within the column values.
-		IMAGE_PROCESSING_SIMD_INLINE Floats4 areaWindowSum(const float* columnValues, size_t first, const float* weights, size_t taps, size_t pixelStride) noexcept
+		// WindowTaps: see areaWindowLength.
+		template <size_t WindowTaps>
+		IMAGE_PROCESSING_SIMD_INLINE Floats4 areaWindowSum(const float* columnValues, size_t first, const float* weights, [[maybe_unused]] size_t taps, size_t pixelStride) noexcept
 		{
 			const float* const pixelValues = columnValues + first * pixelStride;
-			Floats4 sum = mul(loadFloats4(pixelValues), broadcastFloats4(weights[0]));
-			for (size_t tap = 1; tap < taps; ++tap)
-				sum = mulAdd(loadFloats4(pixelValues + tap * pixelStride), broadcastFloats4(weights[tap]), sum);
+			if constexpr (WindowTaps != 0)
+				return areaWindowSumOfTaps(pixelValues, weights, pixelStride, std::make_index_sequence<WindowTaps>{});
+			else
+			{
+				Floats4 sum = mul(loadFloats4(pixelValues), broadcastFloats4(weights[0]));
+				for (size_t tap = 1; tap < taps; ++tap)
+					sum = mulAdd(loadFloats4(pixelValues + tap * pixelStride), broadcastFloats4(weights[tap]), sum);
 
-			return sum;
+				return sum;
+			}
 		}
 
 		// destValues, Channels floats a dest pixel of columns [destBegin, destEnd): its column window of the column values by the window's weights.
 		// The column values start at the source pixel columns.firsts[destBegin].
 		// A 3-channel pixel stores 4 floats: the next pixel's store overwrites the 4th, or areaDestRowSlack takes it, so the pixels must be written in order.
-		template <size_t Channels>
+		// WindowTaps: see areaWindowLength.
+		template <size_t Channels, size_t WindowTaps>
 		IMAGE_PROCESSING_SIMD_INLINE void filterAreaColumns(float* destValues, const float* columnValues, const AreaColumnWindows& columns, size_t destBegin, size_t destEnd,
 			size_t pixelStride) noexcept
 		{
+			static_assert(WindowTaps == 0 || Channels >= 3);
+			const size_t taps = areaWindowLength<WindowTaps>(columns);
 			const uint32_t sourceBegin = columns.firsts[destBegin];
-			const float* weights = columns.weights.data() + destBegin * columns.taps;
+			const float* weights = columns.weights.data() + destBegin * taps;
 			for (const uint32_t first : columns.firsts.subspan(destBegin, destEnd - destBegin))
 			{
 				if constexpr (Channels >= 3)
-					storeFloats4(destValues, areaWindowSum(columnValues, first - sourceBegin, weights, columns.taps, pixelStride));
+					storeFloats4(destValues, areaWindowSum<WindowTaps>(columnValues, first - sourceBegin, weights, taps, pixelStride));
 				else
 				{
 					const float* const pixelValues = columnValues + (first - sourceBegin) * pixelStride;
 					for (size_t channel = 0; channel < Channels; ++channel)
 					{
 						float sum = pixelValues[channel] * weights[0];
-						for (size_t tap = 1; tap < columns.taps; ++tap)
+						for (size_t tap = 1; tap < taps; ++tap)
 							sum = mulAdd(pixelValues[tap * pixelStride + channel], weights[tap], sum);
 
 						destValues[channel] = sum;
 					}
 				}
 
-				weights += columns.taps;
+				weights += taps;
 				destValues += Channels;
 			}
 		}
@@ -413,12 +441,12 @@ namespace ImageProcessing::Detail::IMAGE_PROCESSING_SIMD_LEVEL
 		// filterAreaColumns and the vertical pass's writer in one, for Channels 3 or 4 in 4-byte pixels: blocks of 8 dest pixels go from their
 		// window sums to bytes in registers. RGB32's 4th byte is pixelTail's, as resizeRows writes it.
 		// destRow: dest column destBegin's pixel. Other parameters as filterAreaColumns'.
-		template <size_t Channels>
+		template <size_t Channels, size_t WindowTaps>
 		IMAGE_PROCESSING_SIMD_INLINE void filterAreaColumnsIntoRow(uint8_t* destRow, const float* columnValues, const AreaColumnWindows& columns, size_t destBegin, size_t destEnd,
 			const uint8_t* pixelTail) noexcept
 		{
 			static_assert(Channels == 3 || Channels == 4);
-			const size_t taps = columns.taps;
+			const size_t taps = areaWindowLength<WindowTaps>(columns);
 			const uint32_t* const firsts = columns.firsts.data() + destBegin;
 			const float* const weights = columns.weights.data() + destBegin * taps;
 			const uint32_t sourceBegin = firsts[0];
@@ -429,14 +457,14 @@ namespace ImageProcessing::Detail::IMAGE_PROCESSING_SIMD_LEVEL
 			for (size_t pixel = 0; pixel < blockedWidth; pixel += 8)
 			{
 				// The sums by name: MSVC moves an array of vectors through memory
-				const Floats4 sum0 = areaWindowSum(columnValues, firsts[pixel] - sourceBegin, weights + pixel * taps, taps, 4);
-				const Floats4 sum1 = areaWindowSum(columnValues, firsts[pixel + 1] - sourceBegin, weights + (pixel + 1) * taps, taps, 4);
-				const Floats4 sum2 = areaWindowSum(columnValues, firsts[pixel + 2] - sourceBegin, weights + (pixel + 2) * taps, taps, 4);
-				const Floats4 sum3 = areaWindowSum(columnValues, firsts[pixel + 3] - sourceBegin, weights + (pixel + 3) * taps, taps, 4);
-				const Floats4 sum4 = areaWindowSum(columnValues, firsts[pixel + 4] - sourceBegin, weights + (pixel + 4) * taps, taps, 4);
-				const Floats4 sum5 = areaWindowSum(columnValues, firsts[pixel + 5] - sourceBegin, weights + (pixel + 5) * taps, taps, 4);
-				const Floats4 sum6 = areaWindowSum(columnValues, firsts[pixel + 6] - sourceBegin, weights + (pixel + 6) * taps, taps, 4);
-				const Floats4 sum7 = areaWindowSum(columnValues, firsts[pixel + 7] - sourceBegin, weights + (pixel + 7) * taps, taps, 4);
+				const Floats4 sum0 = areaWindowSum<WindowTaps>(columnValues, firsts[pixel] - sourceBegin, weights + pixel * taps, taps, 4);
+				const Floats4 sum1 = areaWindowSum<WindowTaps>(columnValues, firsts[pixel + 1] - sourceBegin, weights + (pixel + 1) * taps, taps, 4);
+				const Floats4 sum2 = areaWindowSum<WindowTaps>(columnValues, firsts[pixel + 2] - sourceBegin, weights + (pixel + 2) * taps, taps, 4);
+				const Floats4 sum3 = areaWindowSum<WindowTaps>(columnValues, firsts[pixel + 3] - sourceBegin, weights + (pixel + 3) * taps, taps, 4);
+				const Floats4 sum4 = areaWindowSum<WindowTaps>(columnValues, firsts[pixel + 4] - sourceBegin, weights + (pixel + 4) * taps, taps, 4);
+				const Floats4 sum5 = areaWindowSum<WindowTaps>(columnValues, firsts[pixel + 5] - sourceBegin, weights + (pixel + 5) * taps, taps, 4);
+				const Floats4 sum6 = areaWindowSum<WindowTaps>(columnValues, firsts[pixel + 6] - sourceBegin, weights + (pixel + 6) * taps, taps, 4);
+				const Floats4 sum7 = areaWindowSum<WindowTaps>(columnValues, firsts[pixel + 7] - sourceBegin, weights + (pixel + 7) * taps, taps, 4);
 				uint8_t* const blockDest = destRow + pixel * 4;
 				if constexpr (Channels == 4)
 					writeThirtyTwoBytesCappedAtAlpha<BlockTarget::Destination, 4>(blockDest, joinFloats4(sum0, sum1), joinFloats4(sum2, sum3), joinFloats4(sum4, sum5), joinFloats4(sum6, sum7));
@@ -447,12 +475,55 @@ namespace ImageProcessing::Detail::IMAGE_PROCESSING_SIMD_LEVEL
 			for (size_t pixel = blockedWidth; pixel < destWidth; ++pixel)
 			{
 				alignas(16) float values[4];
-				storeFloats4(values, areaWindowSum(columnValues, firsts[pixel] - sourceBegin, weights + pixel * taps, taps, 4));
+				storeFloats4(values, areaWindowSum<WindowTaps>(columnValues, firsts[pixel] - sourceBegin, weights + pixel * taps, taps, 4));
 				uint8_t* const destPixel = destRow + pixel * 4;
 				writePixelBytes(destPixel, values, Channels);
 				if constexpr (Channels == 3)
 					destPixel[3] = pixelTail[0];
 			}
+		}
+
+		// The horizontal stage of one dest row over columns [destBegin, destEnd), written to destRow: dest column destBegin's pixel.
+		// Where filterAreaColumnsIntoRow does not serve, the vertical pass writes the row from destValues, the one tap of destValuesTap.
+		// runtimePixelStride: the stride where PixelStride is 0. WindowTaps: see areaWindowLength.
+		template <size_t Channels, size_t PixelStride, size_t WindowTaps>
+		IMAGE_PROCESSING_SIMD_TARGET void filterAreaColumnsIntoDest(uint8_t* destRow, const float* columnValues, [[maybe_unused]] float* destValues,
+			[[maybe_unused]] const ListedTaps& destValuesTap, const AreaColumnWindows& columns, size_t destBegin, size_t destEnd, const uint8_t* pixelTail,
+			[[maybe_unused]] size_t runtimePixelStride) noexcept
+		{
+			if constexpr (Channels >= 3 && PixelStride == 4)
+				filterAreaColumnsIntoRow<Channels, WindowTaps>(destRow, columnValues, columns, destBegin, destEnd, pixelTail);
+			else
+			{
+				const size_t pixelStride = PixelStride != 0 ? PixelStride : runtimePixelStride;
+				filterAreaColumns<Channels, WindowTaps>(destValues, columnValues, columns, destBegin, destEnd, pixelStride);
+				filterVerticalDestRow<Channels, PixelStride>(destValuesTap, pixelTail, pixelStride, destRow, destEnd - destBegin);
+			}
+		}
+
+		// filterAreaColumnsIntoDest compiled for columns.taps where that is 2 to 8 at 3 or more channels, the looped form otherwise.
+		// In a loop, MSVC's AVX2 code takes the taps after the first in fours, and the rest one per pass of 7 instructions.
+		// A switch, not a table of function pointers: through a table, GCC's NEON build took 8-13% longer on threaded downscales.
+		template <size_t Channels, size_t PixelStride>
+		IMAGE_PROCESSING_SIMD_INLINE void filterAreaColumnsIntoDestOfAnyLength(uint8_t* destRow, const float* columnValues, float* destValues, const ListedTaps& destValuesTap,
+			const AreaColumnWindows& columns, size_t destBegin, size_t destEnd, const uint8_t* pixelTail, size_t runtimePixelStride) noexcept
+		{
+			if constexpr (Channels >= 3)
+			{
+				switch (columns.taps)
+				{
+				case 2: filterAreaColumnsIntoDest<Channels, PixelStride, 2>(destRow, columnValues, destValues, destValuesTap, columns, destBegin, destEnd, pixelTail, runtimePixelStride); return;
+				case 3: filterAreaColumnsIntoDest<Channels, PixelStride, 3>(destRow, columnValues, destValues, destValuesTap, columns, destBegin, destEnd, pixelTail, runtimePixelStride); return;
+				case 4: filterAreaColumnsIntoDest<Channels, PixelStride, 4>(destRow, columnValues, destValues, destValuesTap, columns, destBegin, destEnd, pixelTail, runtimePixelStride); return;
+				case 5: filterAreaColumnsIntoDest<Channels, PixelStride, 5>(destRow, columnValues, destValues, destValuesTap, columns, destBegin, destEnd, pixelTail, runtimePixelStride); return;
+				case 6: filterAreaColumnsIntoDest<Channels, PixelStride, 6>(destRow, columnValues, destValues, destValuesTap, columns, destBegin, destEnd, pixelTail, runtimePixelStride); return;
+				case 7: filterAreaColumnsIntoDest<Channels, PixelStride, 7>(destRow, columnValues, destValues, destValuesTap, columns, destBegin, destEnd, pixelTail, runtimePixelStride); return;
+				case 8: filterAreaColumnsIntoDest<Channels, PixelStride, 8>(destRow, columnValues, destValues, destValuesTap, columns, destBegin, destEnd, pixelTail, runtimePixelStride); return;
+				default: break;
+				}
+			}
+
+			filterAreaColumnsIntoDest<Channels, PixelStride, 0>(destRow, columnValues, destValues, destValuesTap, columns, destBegin, destEnd, pixelTail, runtimePixelStride);
 		}
 	}
 
@@ -476,10 +547,10 @@ namespace ImageProcessing::Detail::IMAGE_PROCESSING_SIMD_LEVEL
 		float* const carryValues = scratch.carryValues;
 		float* const destValues = scratch.destValues;
 
-		// Where filterAreaColumnsIntoRow does not serve, the vertical pass writes the dest rows, from the row of dest values as its one tap
+		// The row of dest values as the vertical pass's one tap: see filterAreaColumnsIntoDest
 		static constexpr float unitWeight = 1.0f;
 		const float* const destValuesRow = destValues;
-		[[maybe_unused]] const ListedTaps destValuesTap{ &destValuesRow, &unitWeight, 1 };
+		const ListedTaps destValuesTap{ &destValuesRow, &unitWeight, 1 };
 		const size_t destWidth = static_cast<size_t>(dest.width);
 
 		for (size_t stripBegin = 0; stripBegin < destWidth; stripBegin += stripWidth)
@@ -523,13 +594,7 @@ namespace ImageProcessing::Detail::IMAGE_PROCESSING_SIMD_LEVEL
 						carryValues, headCarried, carryOut, nextHeadWeight, scratch.wordSums, elements);
 
 				uint8_t* const stripDest = dest.scanLine<uint8_t>(destRow) + stripBegin * pixelStride;
-				if constexpr (Channels >= 3 && PixelStride == 4)
-					filterAreaColumnsIntoRow<Channels>(stripDest, columnValues, columns, stripBegin, stripEnd, pixelTail);
-				else
-				{
-					filterAreaColumns<Channels>(destValues, columnValues, columns, stripBegin, stripEnd, pixelStride);
-					filterVerticalDestRow<Channels, PixelStride>(destValuesTap, pixelTail, pixelStride, stripDest, stripEnd - stripBegin);
-				}
+				filterAreaColumnsIntoDestOfAnyLength<Channels, PixelStride>(stripDest, columnValues, destValues, destValuesTap, columns, stripBegin, stripEnd, pixelTail, pixelStride);
 			}
 		}
 
