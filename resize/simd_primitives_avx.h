@@ -32,6 +32,20 @@ namespace ImageProcessing::Detail::Avx
 	using FourWeights = __m256;
 	// The alpha bytes writeEightRgb32Pixels sets
 	using Rgb32PixelTails = __m128i;
+	// 16 consecutive unsigned 16-bit sums
+	struct Words16
+	{
+		__m128i low;
+		__m128i high;
+	};
+	// 16 consecutive unsigned 32-bit sums
+	struct Dwords16
+	{
+		__m128i dwords0;
+		__m128i dwords1;
+		__m128i dwords2;
+		__m128i dwords3;
+	};
 
 	// The tuning is AVX2's; the alternatives measured on Sandy Bridge:
 	//   not interleaved - the padded 4-float rows 3-12% slower, the upscales level with SSE4.1
@@ -94,6 +108,7 @@ namespace ImageProcessing::Detail::Avx
 	IMAGE_PROCESSING_SIMD_INLINE Floats4 lowHalf(Floats8 values) noexcept { return _mm256_castps256_ps128(values); }
 	IMAGE_PROCESSING_SIMD_INLINE Floats4 highHalf(Floats8 values) noexcept { return _mm256_extractf128_ps(values, 1); }
 	IMAGE_PROCESSING_SIMD_INLINE Floats8 addToLowHalf(Floats8 values, Floats4 addend) noexcept { return _mm256_add_ps(values, _mm256_zextps128_ps256(addend)); }
+	IMAGE_PROCESSING_SIMD_INLINE Floats8 joinFloats4(Floats4 low, Floats4 high) noexcept { return _mm256_insertf128_ps(_mm256_castps128_ps256(low), high, 1); }
 
 	// Sums a Floats4's 4 / FloatsPerPixel pixels into its first FloatsPerPixel lanes
 	template <size_t FloatsPerPixel>
@@ -207,6 +222,90 @@ namespace ImageProcessing::Detail::Avx
 		second = eightDwordsAsFloats(_mm_cvtepu8_epi32(_mm_loadu_si32(bytes + 8)), _mm_cvtepu8_epi32(_mm_loadu_si32(bytes + 12)));
 	}
 
+	IMAGE_PROCESSING_SIMD_INLINE Words16 zeroWords16() noexcept { return { _mm_setzero_si128(), _mm_setzero_si128() }; }
+
+	IMAGE_PROCESSING_SIMD_INLINE Words16 loadWords16(const uint16_t* words) noexcept
+	{
+		return { _mm_loadu_si128(reinterpret_cast<const __m128i*>(words)), _mm_loadu_si128(reinterpret_cast<const __m128i*>(words + 8)) };
+	}
+
+	IMAGE_PROCESSING_SIMD_INLINE void storeWords16(uint16_t* words, Words16 values) noexcept
+	{
+		_mm_storeu_si128(reinterpret_cast<__m128i*>(words), values.low);
+		_mm_storeu_si128(reinterpret_cast<__m128i*>(words + 8), values.high);
+	}
+
+	// Each of 16 bytes added to its sum
+	IMAGE_PROCESSING_SIMD_INLINE Words16 addSixteenBytes(Words16 sums, const uint8_t* bytes) noexcept
+	{
+		return { _mm_add_epi16(sums.low, _mm_cvtepu8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(bytes)))),
+			_mm_add_epi16(sums.high, _mm_cvtepu8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(bytes + 8)))) };
+	}
+
+	// 16 words as 16 floats: the first 8 go to first
+	IMAGE_PROCESSING_SIMD_INLINE void wordsAsFloats(Words16 words, Floats8& first, Floats8& second) noexcept
+	{
+		first = eightDwordsAsFloats(_mm_cvtepu16_epi32(words.low), _mm_cvtepu16_epi32(_mm_srli_si128(words.low, 8)));
+		second = eightDwordsAsFloats(_mm_cvtepu16_epi32(words.high), _mm_cvtepu16_epi32(_mm_srli_si128(words.high, 8)));
+	}
+
+	// 16 bytes of straight-alpha pixels of Channels bytes, 2 or 4, premultiplied without the division: color times alpha, alpha times 255.
+	// Each product fits 16 bits.
+	template <size_t Channels>
+	IMAGE_PROCESSING_SIMD_INLINE Words16 loadSixteenPremultipliedWords(const uint8_t* bytes) noexcept
+	{
+		static_assert(Channels == 2 || Channels == 4);
+		// Each byte's multiplier: its pixel's alpha, 0 in the alpha byte, which then takes 255
+		const __m128i alphaOfEachByte = Channels == 4
+			? _mm_setr_epi8(3, 3, 3, -1, 7, 7, 7, -1, 11, 11, 11, -1, 15, 15, 15, -1)
+			: _mm_setr_epi8(1, -1, 3, -1, 5, -1, 7, -1, 9, -1, 11, -1, 13, -1, 15, -1);
+		const __m128i alphaBytes = Channels == 4 ? _mm_set1_epi32(static_cast<int>(0xFF000000u)) : _mm_set1_epi16(static_cast<short>(0xFF00));
+		const __m128i pixels = _mm_loadu_si128(reinterpret_cast<const __m128i*>(bytes));
+		const __m128i multipliers = _mm_or_si128(_mm_shuffle_epi8(pixels, alphaOfEachByte), alphaBytes);
+		const __m128i zero = _mm_setzero_si128();
+		return { _mm_mullo_epi16(_mm_cvtepu8_epi16(pixels), _mm_cvtepu8_epi16(multipliers)),
+			_mm_mullo_epi16(_mm_unpackhi_epi8(pixels, zero), _mm_unpackhi_epi8(multipliers, zero)) };
+	}
+
+	IMAGE_PROCESSING_SIMD_INLINE Dwords16 zeroDwords16() noexcept { return { _mm_setzero_si128(), _mm_setzero_si128(), _mm_setzero_si128(), _mm_setzero_si128() }; }
+
+	IMAGE_PROCESSING_SIMD_INLINE Dwords16 loadDwords16(const uint32_t* dwords) noexcept
+	{
+		const __m128i* const vectors = reinterpret_cast<const __m128i*>(dwords);
+		return { _mm_loadu_si128(vectors), _mm_loadu_si128(vectors + 1), _mm_loadu_si128(vectors + 2), _mm_loadu_si128(vectors + 3) };
+	}
+
+	IMAGE_PROCESSING_SIMD_INLINE void storeDwords16(uint32_t* dwords, Dwords16 values) noexcept
+	{
+		__m128i* const vectors = reinterpret_cast<__m128i*>(dwords);
+		_mm_storeu_si128(vectors, values.dwords0);
+		_mm_storeu_si128(vectors + 1, values.dwords1);
+		_mm_storeu_si128(vectors + 2, values.dwords2);
+		_mm_storeu_si128(vectors + 3, values.dwords3);
+	}
+
+	// The 16 premultiplied words of loadSixteenPremultipliedWords added to their sums
+	template <size_t Channels>
+	IMAGE_PROCESSING_SIMD_INLINE Dwords16 addSixteenPremultipliedBytes(Dwords16 sums, const uint8_t* bytes) noexcept
+	{
+		const Words16 words = loadSixteenPremultipliedWords<Channels>(bytes);
+		return { _mm_add_epi32(sums.dwords0, _mm_cvtepu16_epi32(words.low)), _mm_add_epi32(sums.dwords1, _mm_cvtepu16_epi32(_mm_srli_si128(words.low, 8))),
+			_mm_add_epi32(sums.dwords2, _mm_cvtepu16_epi32(words.high)), _mm_add_epi32(sums.dwords3, _mm_cvtepu16_epi32(_mm_srli_si128(words.high, 8))) };
+	}
+
+	// 16 dwords as 16 floats: the first 8 go to first. Requires dwords below 2^31: the conversion is signed.
+	IMAGE_PROCESSING_SIMD_INLINE void dwordsAsFloats(Dwords16 dwords, Floats8& first, Floats8& second) noexcept
+	{
+		first = eightDwordsAsFloats(dwords.dwords0, dwords.dwords1);
+		second = eightDwordsAsFloats(dwords.dwords2, dwords.dwords3);
+	}
+
+	template <size_t Channels>
+	IMAGE_PROCESSING_SIMD_INLINE void loadSixteenPremultipliedBytesAsFloats(const uint8_t* bytes, Floats8& first, Floats8& second) noexcept
+	{
+		wordsAsFloats(loadSixteenPremultipliedWords<Channels>(bytes), first, second);
+	}
+
 	// 4 RGB pixels as 4 floats each, the 4th 0: pixels 0 and 1 go to pixels01. Reads 16 bytes, 4 past the pixels.
 	IMAGE_PROCESSING_SIMD_INLINE void loadFourRgbPixelsAsFloats(const uint8_t* pixels, Floats8& pixels01, Floats8& pixels23) noexcept
 	{
@@ -315,6 +414,14 @@ namespace ImageProcessing::Detail::Avx
 	IMAGE_PROCESSING_SIMD_INLINE Rgb32PixelTails rgb32PixelTails(uint8_t tailValue) noexcept
 	{
 		return _mm_set1_epi32(std::bit_cast<int32_t>(static_cast<uint32_t>(tailValue) << 24));
+	}
+
+	// values0..3 hold 8 pixels of 4 floats; each pixel's 4th byte is its tail's, not its 4th float's
+	IMAGE_PROCESSING_SIMD_INLINE void writeEightRgbxPixels(uint8_t* dest, Floats8 values0, Floats8 values1, Floats8 values2, Floats8 values3, Rgb32PixelTails pixelTails) noexcept
+	{
+		const __m128i colorBytes = _mm_set1_epi32(0x00FFFFFF);
+		_mm_storeu_si128(reinterpret_cast<__m128i*>(dest), _mm_or_si128(_mm_and_si128(packSixteenFloatsToBytes(values0, values1), colorBytes), pixelTails));
+		_mm_storeu_si128(reinterpret_cast<__m128i*>(dest + 16), _mm_or_si128(_mm_and_si128(packSixteenFloatsToBytes(values2, values3), colorBytes), pixelTails));
 	}
 
 	// values0..2 hold the 8 pixels' 24 color floats

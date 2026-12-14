@@ -5,4 +5,5 @@
 
 	#define IMAGE_PROCESSING_SIMD_LEVEL Sse41
 	#include "cimageresizer_simd.inl"
+	#include "area_resize.inl"
 #endif

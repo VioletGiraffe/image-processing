@@ -78,6 +78,12 @@ Access and per-machine setup are in `AGENTS.local.md`, git-ignored, where it exi
   the plain one's with `extract_kernels.py` before reading its rows as placement.
 - The 12600K's P-core shifts between levels 15-20% apart for hours: compare only within one session.
 - A first-set outlier that does not repeat in a second set is run state: rerun before believing a single set.
+- Read the "other CPU" field `run_benchmark_rounds.py` logs per run before reading a table: in one session a game took up to
+  19.5 s of CPU time per run of a dozen rounds, unnoticed.
+- Keep Catch2's default benchmark warm-up: a shorter one widened the spread of the results.
+- A run's time is mostly that warm-up: 0.4-0.8 s per benchmark whatever its size, two 100 ms warm-ups (the function's, then a clock spin)
+  that `run_for_at_least` overshoots by doubling its batch. Generating the source images costs about 0.5 s of a 19 s run on the 12600K.
+  To shorten an A/B, run fewer benchmarks.
 - A P-core and an E-core series run at once (`--pinned P=4 --pinned E=1000`) can collide on memory-bound rows: beside the
   P-core, the E-core's 1080p -> 4K nearest-neighbor rows read 9.4 ms against 5.6 in most rounds of one build, and 5.7 ms
   in every round alone (the PC's log, "Area against Lanczos3 on downscales"). Read the E-core from a series run alone.

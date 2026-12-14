@@ -721,6 +721,121 @@ samples.
 - The upscale rows compare Lanczos3's upscale with Area's nearest neighbor: 69-90% less time, not a filter comparison.
 - The native-size and nearest-neighbor rows, the same code in both runs: within 5%.
 
+## Area's integer path
+
+88053f6 with Area's integer path (uncommitted), GCC 14.2, Qt 6.12.1, `--kernels area`: three alternating rounds without
+controls, against 88053f6, whose Area runs on the float path. "T": with threads. Every build had the 1.5 threshold
+removed: 2.8 MP -> 1920x1280, 1.14 source pixels per dest pixel, takes the float path in the committed code. A log of
+`vcgencmd get_throttled` every 5 s read `0x50000` throughout, set before the runs, unless noted.
+
+The committed form, median of same-round ratios / minimum to minimum:
+
+| Scenario | Float path, min ms | Integer path |
+|---|---:|---:|
+| 101 MP -> 720p RGB32 | 518.27 | -65.1% / -65.2% |
+| 24 MP -> 1620x1080 RGB32 | 147.65 | -39.9% / -39.9% |
+| 21 MP -> 175x117 RGB32 | 84.45 | -69.0% / -68.7% |
+| 4K -> 1080p RGBA32 | 77.54 | -42.3% / -42.9% |
+| 4K -> 1080p RGB24 | 62.97 | -47.5% / -47.4% |
+| 4K -> 1080p RGB32 | 61.74 | -49.1% / -49.1% |
+| 4K -> 1080p Grayscale8 | 22.81 | -33.5% / -33.5% |
+| 4K -> 1600x900 RGB32 | 57.19 | -26.2% / -26.1% |
+| 4K -> 720p RGB32 | 49.14 | -44.3% / -43.9% |
+| 4K -> 200x113 RGBA32 | 50.75 | -65.9% / -64.5% |
+| 4K -> 200x113 RGB32 | 36.42 | -67.2% / -66.7% |
+| 4K -> 64x64 RGB32 | 34.89 | -69.9% / -69.4% |
+| 2.8 MP -> 1920x1280 RGB32 | 37.13 | -14.8% / -14.9% |
+| 1080p -> 240p RGB32 | 12.44 | -56.1% / -55.4% |
+| 1080p -> 120x68 RGB32 | 9.12 | -67.3% / -66.8% |
+| 256x144 -> 128x72 RGBA32 | 0.33 | -41.3% / -40.6% |
+| 256x144 -> 128x72 RGB32 | 0.26 | -40.0% / -40.0% |
+| 101 MP -> 720p RGB32, T | 207.55 | -11.4% / -11.4% |
+| 24 MP -> 1620x1080 RGB32, T | 59.05 | -37.5% / -35.8% |
+| 4K -> 1080p RGBA32, T | 25.87 | -45.2% / -45.4% |
+| 4K -> 1080p RGB24, T | 19.81 | -38.1% / -37.7% |
+| 4K -> 200x113 RGBA32, T | 15.40 | +2.6% / +1.3% |
+| 4K -> 200x113 RGB32, T | 12.97 | +5.6% / +8.3% |
+| 4K -> 64x64 RGB32, T | 11.40 | +9.7% / +9.7% |
+| 1080p -> 240p RGB32, T | 3.57 | -21.0% / -20.4% |
+
+- Every single-threaded row takes 15-70% less time: 2.8 MP at 1.07x per axis 15% (the float path serves it in the
+  committed code), 4K -> 1600x900 26%, the strong downscales 65-70%.
+- With threads 101 MP -> 720p gains 11%, 24 MP 38%. 4K -> 64x64 and 4K -> 200x113 RGB32 lose 6-10%, RGBA32 1-3%.
+- 4K -> 64x64 reads its 33 MB source at about 3.2 GB/s on one thread (10.5 ms), 2.65 GB/s on four (12.5 ms); the float
+  path reads it at 2.9 GB/s on four.
+
+The steps, each against 88053f6 in its own run, median of same-round ratios:
+- First: whole rows read side by side, every row of a dest row in one pass, in chunks of up to 257.
+- 8 rows per pass: whole rows read side by side 8 at a time, the chunk loop gone from the pass.
+- In-row strips: on top of the previous build, each dest row summed and filtered a strip of columns at a time. One
+  throttle sample of 83 read `0x50005` at 600 MHz.
+- Row-major sums: up to 2 whole rows side by side; more summed two at a time into a row of sums.
+- Column strips: row-major sums, the band split into strips of dest columns within the ring budget.
+
+| Scenario | First | 8 rows per pass | In-row strips | Row-major sums | Column strips |
+|---|---:|---:|---:|---:|---:|
+| 101 MP -> 720p RGB32 | -67.7% | -65.8% | -61.9% | -65.2% | -65.1% |
+| 24 MP -> 1620x1080 RGB32 | -40.1% | -44.9% | -44.2% | -43.2% | -39.9% |
+| 21 MP -> 175x117 RGB32 | -44.7% | -39.7% | -45.7% | -68.8% | -69.0% |
+| 4K -> 1080p RGBA32 | -42.3% | -44.1% | -46.3% | -45.3% | -42.3% |
+| 4K -> 1080p RGB24 | -26.3% | -47.7% | -47.8% | -49.9% | -47.5% |
+| 4K -> 1080p RGB32 | -26.1% | -49.5% | -48.9% | -51.4% | -49.1% |
+| 4K -> 1080p Grayscale8 | -31.3% | -34.6% | -34.7% | -36.9% | -33.5% |
+| 4K -> 1600x900 RGB32 | -18.8% | -27.5% | -27.2% | -26.8% | -26.2% |
+| 4K -> 720p RGB32 | -32.9% | -42.5% | -40.3% | -32.0% | -44.3% |
+| 4K -> 200x113 RGBA32 | -2.3% | -55.7% | -48.0% | -68.1% | -65.9% |
+| 4K -> 200x113 RGB32 | -33.2% | -34.2% | -34.4% | -67.9% | -67.2% |
+| 4K -> 64x64 RGB32 | -33.0% | -33.7% | -37.1% | -70.1% | -69.9% |
+| 2.8 MP -> 1920x1280 RGB32 | -12.7% | -16.7% | -16.6% | -15.3% | -14.8% |
+| 1080p -> 240p RGB32 | -54.9% | -55.7% | -56.2% | -53.3% | -56.1% |
+| 1080p -> 120x68 RGB32 | -29.0% | -36.7% | -38.2% | -67.6% | -67.3% |
+| 256x144 -> 128x72 RGBA32 | -37.0% | -39.3% | -43.7% | -40.4% | -41.3% |
+| 256x144 -> 128x72 RGB32 | -19.4% | -40.9% | -41.6% | -41.7% | -40.0% |
+| 101 MP -> 720p RGB32, T | +5.7% | +34.4% | +43.2% | +42.4% | -11.4% |
+| 24 MP -> 1620x1080 RGB32, T | -10.3% | -13.7% | -14.6% | +39.9% | -37.5% |
+| 4K -> 1080p RGBA32, T | -47.3% | -47.9% | -35.5% | -46.5% | -45.2% |
+| 4K -> 1080p RGB24, T | -28.0% | -39.5% | -39.1% | -36.1% | -38.1% |
+| 4K -> 200x113 RGBA32, T | +44.4% | +15.9% | +25.4% | +24.3% | +2.6% |
+| 4K -> 200x113 RGB32, T | +20.9% | +5.3% | +19.9% | +5.7% | +5.6% |
+| 4K -> 64x64 RGB32, T | +38.2% | +14.3% | +24.0% | +6.8% | +9.7% |
+| 1080p -> 240p RGB32, T | -20.8% | -21.1% | -18.9% | -20.8% | -21.0% |
+
+- Row-major sums take the rows with many source rows per dest row to 65-70% less time single-threaded, from 33-45%:
+  4K -> 64x64, 4K -> 200x113, 21 MP -> 175x117, 1080p -> 120x68.
+- With threads, 8 rows per pass and row-major sums trade 4K -> 64x64 and 4K -> 200x113 against 101 MP -> 720p and
+  24 MP. Column strips take 101 MP from +42% to -11% and 24 MP from +40% to -38%, and leave 4K -> 64x64 at +10%.
+
+Ratio sweep: 1080p RGB32, RGBA32 and Grayscale8 to 1.1x-3x smaller per axis, the build with the fused output and the
+carried row, before row-major sums and strips.
+
+| Scenario | Float path, min ms | Integer path |
+|---|---:|---:|
+| 1080p -> 1.1x smaller RGB32 | 29.94 | +34.0% / +34.7% |
+| 1080p -> 1.25x smaller RGB32 | 23.46 | -15.8% / -15.7% |
+| 1080p -> 1.5x smaller RGB32 | 19.78 | -18.2% / -17.2% |
+| 1080p -> 1.75x smaller RGB32 | 19.60 | +8.5% / +8.1% |
+| 1080p -> 2x smaller RGB32 | 15.66 | -24.8% / -24.4% |
+| 1080p -> 2.5x smaller RGB32 | 13.78 | -6.5% / -6.3% |
+| 1080p -> 3x smaller RGB32 | 12.50 | -38.2% / -36.6% |
+| 1080p -> 1.1x smaller RGBA32 | 34.40 | +25.9% / +26.3% |
+| 1080p -> 1.25x smaller RGBA32 | 28.17 | -22.7% / -22.7% |
+| 1080p -> 1.5x smaller RGBA32 | 24.12 | -22.7% / -22.9% |
+| 1080p -> 1.75x smaller RGBA32 | 23.16 | +2.4% / +2.7% |
+| 1080p -> 2x smaller RGBA32 | 19.59 | -40.7% / -40.7% |
+| 1080p -> 2.5x smaller RGBA32 | 17.79 | -19.9% / -19.9% |
+| 1080p -> 3x smaller RGBA32 | 16.26 | -34.7% / -34.7% |
+| 1080p -> 1.1x smaller Grayscale8 | 11.47 | +154.1% / +154.5% |
+| 1080p -> 1.25x smaller Grayscale8 | 8.91 | +6.8% / +6.6% |
+| 1080p -> 1.5x smaller Grayscale8 | 7.56 | -1.2% / -1.5% |
+| 1080p -> 1.75x smaller Grayscale8 | 7.31 | +78.9% / +80.8% |
+| 1080p -> 2x smaller Grayscale8 | 6.04 | -31.9% / -32.3% |
+| 1080p -> 2.5x smaller Grayscale8 | 5.41 | +32.5% / +34.2% |
+| 1080p -> 3x smaller Grayscale8 | 4.66 | +1.9% / +1.5% |
+
+- RGB32 and RGBA32 lose at 1.1x (1.21 source pixels per dest pixel) and gain from 1.25x (1.56), but 1.75x: +8.5% and
+  +2.4%.
+- Grayscale8 loses at 1.1x, 1.25x, 1.75x and 2.5x.
+
 ## Experiments that lost
 
 **2. An early return and register-held span state in `prepareRun`.** Both together cost 2-5% single-threaded and nothing

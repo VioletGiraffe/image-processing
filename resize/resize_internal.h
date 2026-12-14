@@ -237,6 +237,46 @@ namespace ImageProcessing::Detail
 			destPixel[channel] = clampToByte(values[channel]);
 	}
 
+	// Area's box over one axis for a dest coordinate, on an axis not upscaled: source indices [fullBegin, fullEnd) are covered whole,
+	// head (the first index) and tail (the last) in part, by headWeight and tailWeight of a pixel. A weight of 0: that index is covered whole,
+	// and counted in [fullBegin, fullEnd).
+	struct AreaSpan
+	{
+		uint32_t fullBegin;
+		uint32_t fullEnd;
+		uint32_t head;
+		uint32_t tail;
+		float headWeight;
+		float tailWeight;
+	};
+
+	// Area's box over the x axis, one window length for every dest column: column d weighs the column values of source pixels
+	// [firsts[d], firsts[d] + taps) by weights [d * taps, (d + 1) * taps), the resize's scale included; padding taps weigh 0
+	struct AreaColumnWindows
+	{
+		std::span<const uint32_t> firsts;
+		std::span<const float> weights;
+		size_t taps;
+
+		// One past the last source pixel the windows of dest columns before destEnd read: firsts never decrease
+		[[nodiscard]] size_t sourceEnd(size_t destEnd) const noexcept { return firsts[destEnd - 1] + taps; }
+	};
+
+	// Floats resizeAreaRows reads past a row's column values: a 3-byte pixel's column values load as 4
+	inline constexpr size_t areaColumnSlack = 1;
+	// Floats resizeAreaRows writes past a row's dest values: a 3-channel pixel's values store as 4
+	inline constexpr size_t areaDestRowSlack = 1;
+
+	// resizeAreaRows' scratch for one band: rows of the widest strip's source pixels times the pixel stride unless stated
+	struct AreaRowScratch
+	{
+		float* columnValues; // areaColumnSlack more; every float initialized, never a denormal
+		float* carryValues;
+		uint16_t* wordSums;
+		uint32_t* dwordSums; // Only read for straight alpha
+		float* destValues; // stripWidth * Channels + areaDestRowSlack
+	};
+
 	// The vertical pass writes blocks of this many pixels: 32 floats, 24 for 3 channels
 	[[nodiscard]] constexpr size_t verticalBlockPixels(size_t channels) noexcept
 	{
@@ -256,6 +296,11 @@ namespace ImageProcessing::Detail
 		template <size_t Channels, size_t PixelStride>
 		IMAGE_PROCESSING_AVX2_TARGET void resizeRows(const ImageView<true>& source, Rect srcRect, ImageView<false>& dest, const AxisWeights& xWeights,
 			const AxisWeights& yWeights, size_t stripWidth, uint64_t destRowBegin, uint64_t destRowEnd);
+		// Area on a resize that upscales no axis, dest rows [destRowBegin, destRowEnd) in strips of stripWidth dest columns: each row of a strip summed down its source rows,
+		// the whole-covered ones as integers
+		template <size_t Channels, size_t PixelStride>
+		IMAGE_PROCESSING_AVX2_TARGET void resizeAreaRows(const ImageView<true>& source, Rect srcRect, ImageView<false>& dest, const AreaColumnWindows& columns,
+			std::span<const AreaSpan> rows, const AreaRowScratch& scratch, size_t stripWidth, uint64_t destRowBegin, uint64_t destRowEnd);
 		// The longest AxisWeights::paddedRunLength resizeRows takes for the x axis
 		[[nodiscard]] size_t longestPaddedXRun(size_t channels) noexcept;
 		// Whether resizeRows filters x runs padded to 4 taps three at a time, from AxisWeights::runTriples
@@ -273,6 +318,9 @@ namespace ImageProcessing::Detail
 		template <size_t Channels, size_t PixelStride>
 		IMAGE_PROCESSING_AVX_TARGET void resizeRows(const ImageView<true>& source, Rect srcRect, ImageView<false>& dest, const AxisWeights& xWeights,
 			const AxisWeights& yWeights, size_t stripWidth, uint64_t destRowBegin, uint64_t destRowEnd);
+		template <size_t Channels, size_t PixelStride>
+		IMAGE_PROCESSING_AVX_TARGET void resizeAreaRows(const ImageView<true>& source, Rect srcRect, ImageView<false>& dest, const AreaColumnWindows& columns,
+			std::span<const AreaSpan> rows, const AreaRowScratch& scratch, size_t stripWidth, uint64_t destRowBegin, uint64_t destRowEnd);
 		// As Avx2's
 		[[nodiscard]] size_t longestPaddedXRun(size_t channels) noexcept;
 		[[nodiscard]] bool filtersRunTriples(size_t channels) noexcept;
@@ -288,6 +336,9 @@ namespace ImageProcessing::Detail
 		template <size_t Channels, size_t PixelStride>
 		IMAGE_PROCESSING_SSE41_TARGET void resizeRows(const ImageView<true>& source, Rect srcRect, ImageView<false>& dest, const AxisWeights& xWeights,
 			const AxisWeights& yWeights, size_t stripWidth, uint64_t destRowBegin, uint64_t destRowEnd);
+		template <size_t Channels, size_t PixelStride>
+		IMAGE_PROCESSING_SSE41_TARGET void resizeAreaRows(const ImageView<true>& source, Rect srcRect, ImageView<false>& dest, const AreaColumnWindows& columns,
+			std::span<const AreaSpan> rows, const AreaRowScratch& scratch, size_t stripWidth, uint64_t destRowBegin, uint64_t destRowEnd);
 		// As Avx2's
 		[[nodiscard]] size_t longestPaddedXRun(size_t channels) noexcept;
 		[[nodiscard]] bool filtersRunTriples(size_t channels) noexcept;
@@ -302,6 +353,11 @@ namespace ImageProcessing::Detail
 		template <size_t Channels, size_t PixelStride>
 		void resizeRows(const ImageView<true>& source, Rect srcRect, ImageView<false>& dest, const AxisWeights& xWeights,
 			const AxisWeights& yWeights, size_t stripWidth, uint64_t destRowBegin, uint64_t destRowEnd);
+		// Area on a resize that upscales no axis, dest rows [destRowBegin, destRowEnd) in strips of stripWidth dest columns: each row of a strip summed down its source rows,
+		// the whole-covered ones as integers
+		template <size_t Channels, size_t PixelStride>
+		void resizeAreaRows(const ImageView<true>& source, Rect srcRect, ImageView<false>& dest, const AreaColumnWindows& columns,
+			std::span<const AreaSpan> rows, const AreaRowScratch& scratch, size_t stripWidth, uint64_t destRowBegin, uint64_t destRowEnd);
 		// The longest AxisWeights::paddedRunLength resizeRows takes for the x axis
 		[[nodiscard]] size_t longestPaddedXRun(size_t channels) noexcept;
 		// Whether resizeRows filters x runs padded to 4 taps three at a time, from AxisWeights::runTriples

@@ -13,6 +13,7 @@
 #include <numbers>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <string.h>
 #include <vector>
 
@@ -263,6 +264,77 @@ namespace
 		uint64_t _srcSize;
 		uint64_t _dstSize;
 	};
+
+	// Area's spans for an axis not upscaled, in the integer units of AreaTaps
+	[[nodiscard]] std::vector<AreaSpan> buildAreaSpans(uint64_t srcSize, uint64_t dstSize)
+	{
+		assert(dstSize <= srcSize && srcSize <= UINT32_MAX);
+		std::vector<AreaSpan> spans(static_cast<size_t>(dstSize));
+		for (uint64_t d = 0; d < dstSize; ++d)
+		{
+			const uint64_t coverBegin = d * srcSize, coverEnd = coverBegin + srcSize;
+			const uint64_t first = coverBegin / dstSize, last = (coverEnd - 1) / dstSize;
+			const uint64_t firstCover = std::min((first + 1) * dstSize, coverEnd) - coverBegin;
+			const uint64_t lastCover = coverEnd - std::max(last * dstSize, coverBegin);
+
+			AreaSpan& span = spans[static_cast<size_t>(d)];
+			span = { static_cast<uint32_t>(first), static_cast<uint32_t>(last + 1), static_cast<uint32_t>(first), static_cast<uint32_t>(last), 0.0f, 0.0f };
+			if (firstCover != dstSize)
+			{
+				span.fullBegin = static_cast<uint32_t>(first + 1);
+				span.headWeight = static_cast<float>(static_cast<double>(firstCover) / static_cast<double>(dstSize));
+			}
+
+			// first == last only at 1:1, where that one pixel is covered whole
+			if (last != first && lastCover != dstSize)
+			{
+				span.fullEnd = static_cast<uint32_t>(last);
+				span.tailWeight = static_cast<float>(static_cast<double>(lastCover) / static_cast<double>(dstSize));
+			}
+		}
+
+		return spans;
+	}
+
+	struct AreaColumnWindowsStorage
+	{
+		std::vector<uint32_t> firsts;
+		std::vector<float> weights;
+		size_t taps = 0;
+
+		[[nodiscard]] AreaColumnWindows view() const noexcept { return { firsts, weights, taps }; }
+	};
+
+	// Area's column windows for an x axis not upscaled: each source pixel weighted by its covered share times scale
+	[[nodiscard]] AreaColumnWindowsStorage buildAreaColumnWindows(uint64_t srcSize, uint64_t dstSize, double scale)
+	{
+		const std::vector<AreaSpan> spans = buildAreaSpans(srcSize, dstSize);
+		AreaColumnWindowsStorage windows;
+		for (const AreaSpan& span : spans)
+			windows.taps = std::max<size_t>(windows.taps, span.tail - span.head + 1);
+
+		windows.firsts.resize(spans.size());
+		windows.weights.assign(spans.size() * windows.taps, 0.0f);
+		for (size_t d = 0; d < spans.size(); ++d)
+		{
+			const AreaSpan& span = spans[d];
+			// A window that would pass the source's end starts earlier, its leading taps 0
+			const uint32_t first = static_cast<uint32_t>(std::min<uint64_t>(span.head, srcSize - windows.taps));
+			windows.firsts[d] = first;
+			for (uint32_t pixel = span.head; pixel <= span.tail; ++pixel)
+			{
+				double cover = 1.0;
+				if (pixel == span.head && span.headWeight != 0.0f)
+					cover = span.headWeight;
+				else if (pixel == span.tail && span.tailWeight != 0.0f)
+					cover = span.tailWeight;
+
+				windows.weights[d * windows.taps + (pixel - first)] = static_cast<float>(cover * scale);
+			}
+		}
+
+		return windows;
+	}
 
 	// An axis under construction: the weights array still grows, so a run holds its weights by index
 	struct IndexedTapRun
@@ -634,6 +706,15 @@ namespace
 		});
 	}
 
+	// The width of the fewest equal strips of at most maxStripWidth columns over width columns, rounded up to widthGranule.
+	// Equal widths: a narrow last strip would pay the per-strip costs for little work.
+	[[nodiscard]] size_t equalStripWidth(size_t width, size_t maxStripWidth, size_t widthGranule) noexcept
+	{
+		const size_t stripCount = (width + maxStripWidth - 1) / maxStripWidth;
+		const size_t equalWidth = (width + stripCount - 1) / stripCount;
+		return std::min(width, (equalWidth + widthGranule - 1) / widthGranule * widthGranule);
+	}
+
 	// Dest columns per strip: each thread holds a ring of temp rows for one strip at a time, and the strip width bounds
 	// that ring to ringBudgetBytes, so that it stays in a small L2 shared by all cores, such as the Pi 4's.
 	[[nodiscard]] size_t stripWidthFor(uint64_t destWidth, const AxisWeights& yWeights, size_t channels, size_t ringBudgetBytes) noexcept
@@ -645,12 +726,24 @@ namespace
 		constexpr size_t minStripWidth = 64;
 		assert(widthGranule <= minStripWidth);
 
-		const size_t width = static_cast<size_t>(destWidth);
 		const size_t maxStripWidth = std::max(minStripWidth, ringBudgetBytes / (yWeights.longestRun() * channels * sizeof(float)));
-		const size_t stripCount = (width + maxStripWidth - 1) / maxStripWidth;
-		// Equal widths: a narrow last strip would pay the per-strip costs for little work
-		const size_t equalWidth = (width + stripCount - 1) / stripCount;
-		return std::min(width, (equalWidth + widthGranule - 1) / widthGranule * widthGranule);
+		return equalStripWidth(static_cast<size_t>(destWidth), maxStripWidth, widthGranule);
+	}
+
+	// Dest columns per strip of resizeAreaRows: a strip's rows of column values, sums and carry fit ringBudgetBytes, as resizeRows' ring does
+	[[nodiscard]] size_t areaStripWidthFor(const AreaColumnWindows& columns, uint64_t srcWidth, size_t channels, size_t pixelStride, bool straightAlpha,
+		size_t ringBudgetBytes) noexcept
+	{
+		// The dest rows are written in whole blocks, with a pixel-by-pixel tail per strip
+		const size_t widthGranule = verticalBlockPixels(channels);
+		const size_t destWidth = columns.firsts.size();
+		const size_t bytesPerSourcePixel = pixelStride * (straightAlpha ? sizeof(float) + sizeof(float) + sizeof(uint32_t) : sizeof(float) + sizeof(uint16_t));
+		const size_t maxSourcePixels = ringBudgetBytes / bytesPerSourcePixel;
+		// A strip reads its dest columns' share of the source pixels, plus a window's length
+		const size_t maxStripWidth = maxSourcePixels > columns.taps
+			? static_cast<size_t>(static_cast<uint64_t>(maxSourcePixels - columns.taps) * destWidth / srcWidth)
+			: 0;
+		return equalStripWidth(destWidth, std::max(maxStripWidth, widthGranule), widthGranule);
 	}
 
 	// Faults in dest rows [rowBegin, rowEnd) in address order, writing one logical byte per page: the resize overwrites it.
@@ -716,6 +809,71 @@ namespace
 #endif
 	}
 
+	using AreaRowResizer = void(const ImageView<true>& source, Rect srcRect, ImageView<false>& dest, const AreaColumnWindows& columns, std::span<const AreaSpan> rows,
+		const AreaRowScratch& scratch, size_t stripWidth, uint64_t destRowBegin, uint64_t destRowEnd);
+
+	template <size_t Channels, size_t PixelStride>
+	[[nodiscard]] AreaRowResizer* areaRowResizerFor([[maybe_unused]] SimdLevel simdLevel) noexcept
+	{
+#if IMAGE_PROCESSING_X64
+		switch (simdLevel)
+		{
+		case SimdLevel::Avx2: return &Avx2::resizeAreaRows<Channels, PixelStride>;
+		case SimdLevel::Avx: return &Avx::resizeAreaRows<Channels, PixelStride>;
+		default: return &Sse41::resizeAreaRows<Channels, PixelStride>;
+		}
+#else
+		return &Neon::resizeAreaRows<Channels, PixelStride>;
+#endif
+	}
+
+	// Area on a resize that upscales no axis
+	template <size_t Channels>
+	void resizeArea(ImageView<false>& dest, const ImageView<true>& source, Rect srcRect, const ParallelForFn& parallelFor, SimdLevel simdLevel, size_t ringBudgetBytes)
+	{
+		const bool straightAlpha = hasStraightAlpha(source);
+		// A dest pixel's weights add up to the source pixels it covers; a premultiplied value is 255 times its premultiplied channel
+		const double scale = static_cast<double>(dest.width) * static_cast<double>(dest.height) / (static_cast<double>(srcRect.w) * static_cast<double>(srcRect.h))
+			/ (straightAlpha ? 255.0 : 1.0);
+		const AreaColumnWindowsStorage columnWindows = buildAreaColumnWindows(srcRect.w, dest.width, scale);
+		const AreaColumnWindows columns = columnWindows.view();
+		const std::vector<AreaSpan> rows = buildAreaSpans(srcRect.h, dest.height);
+
+		const size_t pixelStride = source.pixelStrideBytes;
+		const size_t destWidth = static_cast<size_t>(dest.width);
+		const size_t stripWidth = areaStripWidthFor(columns, srcRect.w, Channels, pixelStride, straightAlpha, ringBudgetBytes);
+		const bool touchDestPages = stripWidth < destWidth;
+		size_t stripSourcePixels = 0;
+		for (size_t stripBegin = 0; stripBegin < destWidth; stripBegin += stripWidth)
+			stripSourcePixels = std::max(stripSourcePixels, columns.sourceEnd(std::min(stripBegin + stripWidth, destWidth)) - columns.firsts[stripBegin]);
+
+		// Tight packing and RGB32 get a compile-time stride, as for resizeRows
+		AreaRowResizer* resizeAreaRows = areaRowResizerFor<Channels, 0>(simdLevel);
+		if (pixelStride == Channels)
+			resizeAreaRows = areaRowResizerFor<Channels, Channels>(simdLevel);
+		else if (Channels == 3 && pixelStride == 4)
+			resizeAreaRows = areaRowResizerFor<3, 4>(simdLevel);
+
+		// A dest row's work: its source rows' bytes
+		const size_t elementsPerDestRow = static_cast<size_t>(srcRect.w) * pixelStride * static_cast<size_t>(srcRect.h) / static_cast<size_t>(dest.height);
+		const size_t stripElements = stripSourcePixels * pixelStride;
+		forEachRowBand(parallelFor, dest.height, elementsPerDestRow, [&](uint64_t rowBegin, uint64_t rowEnd)
+		{
+			if (touchDestPages)
+				touchDestPagesInOrder(dest, rowBegin, rowEnd, pixelStride);
+
+			const AlignedFloats columnValues = makeAlignedFloats(stripElements + areaColumnSlack);
+			// A strip's slack float lands in a discarded lane, where uninitialized memory could hold a denormal, which would still slow the arithmetic
+			std::fill_n(columnValues.get(), stripElements + areaColumnSlack, 0.0f);
+			const AlignedFloats carryValues = makeAlignedFloats(stripElements);
+			const AlignedFloats destValues = makeAlignedFloats(stripWidth * Channels + areaDestRowSlack);
+			std::vector<uint16_t> wordSums(stripElements);
+			std::vector<uint32_t> dwordSums(straightAlpha ? stripElements : 0);
+			const AreaRowScratch scratch{ columnValues.get(), carryValues.get(), wordSums.data(), dwordSums.data(), destValues.get() };
+			resizeAreaRows(source, srcRect, dest, columns, rows, scratch, stripWidth, rowBegin, rowEnd);
+		});
+	}
+
 	template <size_t Channels>
 	void resizeImpl(ImageView<false>& dest, const ImageView<true>& source, Rect srcRect, const ParallelForFn& parallelFor, ResizeKernel kernel, SimdLevel simdLevel, size_t ringBudgetBytes)
 	{
@@ -748,6 +906,14 @@ namespace
 				resizeNearestNeighbor<4>(dest, source, srcRect, parallelFor, simdLevel);
 			else
 				resizeNearestNeighbor<0>(dest, source, srcRect, parallelFor, simdLevel);
+			return;
+		}
+
+		// Area's integer path from 1.5 source pixels per dest pixel: 1.1x on both axes measured slower than the float path, 1.25x faster
+		const double sourcePixelsPerDestPixel = static_cast<double>(srcRect.w) * static_cast<double>(srcRect.h) / (static_cast<double>(dest.width) * static_cast<double>(dest.height));
+		if (kernel == ResizeKernel::Area && dest.width <= srcRect.w && dest.height <= srcRect.h && sourcePixelsPerDestPixel >= 1.5)
+		{
+			resizeArea<Channels>(dest, source, srcRect, parallelFor, simdLevel, ringBudgetBytes);
 			return;
 		}
 

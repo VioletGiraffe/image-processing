@@ -6,6 +6,7 @@
 
 #include <arm_neon.h>
 
+#include <array>
 #include <cmath>
 #include <stddef.h>
 #include <stdint.h>
@@ -30,6 +31,20 @@ namespace ImageProcessing::Detail::Neon
 	using FourWeights = float32x4_t;
 	// The alpha bytes writeEightRgb32Pixels sets
 	using Rgb32PixelTails = uint8x16_t;
+	// 16 consecutive unsigned 16-bit sums
+	struct Words16
+	{
+		uint16x8_t low;
+		uint16x8_t high;
+	};
+	// 16 consecutive unsigned 32-bit sums
+	struct Dwords16
+	{
+		uint32x4_t dwords0;
+		uint32x4_t dwords1;
+		uint32x4_t dwords2;
+		uint32x4_t dwords3;
+	};
 
 	// The horizontal pass's accumulation chains per row, a Floats8 each
 	inline constexpr size_t horizontalChainCount = 4;
@@ -103,6 +118,7 @@ namespace ImageProcessing::Detail::Neon
 	IMAGE_PROCESSING_SIMD_INLINE Floats4 lowHalf(Floats8 values) noexcept { return values.low; }
 	IMAGE_PROCESSING_SIMD_INLINE Floats4 highHalf(Floats8 values) noexcept { return values.high; }
 	IMAGE_PROCESSING_SIMD_INLINE Floats8 addToLowHalf(Floats8 values, Floats4 addend) noexcept { return { vaddq_f32(values.low, addend), values.high }; }
+	IMAGE_PROCESSING_SIMD_INLINE Floats8 joinFloats4(Floats4 low, Floats4 high) noexcept { return { low, high }; }
 
 	// Sums a Floats4's 4 / FloatsPerPixel pixels into its first FloatsPerPixel lanes
 	template <size_t FloatsPerPixel>
@@ -172,6 +188,82 @@ namespace ImageProcessing::Detail::Neon
 	IMAGE_PROCESSING_SIMD_INLINE void loadSixteenBytesAsFloats(const uint8_t* bytes, Floats8& first, Floats8& second) noexcept
 	{
 		sixteenBytesAsFloats(vld1q_u8(bytes), first, second);
+	}
+
+	IMAGE_PROCESSING_SIMD_INLINE Words16 zeroWords16() noexcept { return { vdupq_n_u16(0), vdupq_n_u16(0) }; }
+	IMAGE_PROCESSING_SIMD_INLINE Words16 loadWords16(const uint16_t* words) noexcept { return { vld1q_u16(words), vld1q_u16(words + 8) }; }
+
+	IMAGE_PROCESSING_SIMD_INLINE void storeWords16(uint16_t* words, Words16 values) noexcept
+	{
+		vst1q_u16(words, values.low);
+		vst1q_u16(words + 8, values.high);
+	}
+
+	// Each of 16 bytes added to its sum
+	IMAGE_PROCESSING_SIMD_INLINE Words16 addSixteenBytes(Words16 sums, const uint8_t* bytes) noexcept
+	{
+		const uint8x16_t byteValues = vld1q_u8(bytes);
+		return { vaddw_u8(sums.low, vget_low_u8(byteValues)), vaddw_high_u8(sums.high, byteValues) };
+	}
+
+	// 16 words as 16 floats: the first 8 go to first
+	IMAGE_PROCESSING_SIMD_INLINE void wordsAsFloats(Words16 words, Floats8& first, Floats8& second) noexcept
+	{
+		first = { vcvtq_f32_u32(vmovl_u16(vget_low_u16(words.low))), vcvtq_f32_u32(vmovl_high_u16(words.low)) };
+		second = { vcvtq_f32_u32(vmovl_u16(vget_low_u16(words.high))), vcvtq_f32_u32(vmovl_high_u16(words.high)) };
+	}
+
+	// 16 bytes of straight-alpha pixels of Channels bytes, 2 or 4, premultiplied without the division: color times alpha, alpha times 255.
+	// Each product fits 16 bits.
+	template <size_t Channels>
+	IMAGE_PROCESSING_SIMD_INLINE Words16 loadSixteenPremultipliedWords(const uint8_t* bytes) noexcept
+	{
+		static_assert(Channels == 2 || Channels == 4);
+		// Each byte's multiplier: its pixel's alpha, 0 in the alpha byte (an out-of-range index reads as 0), which then takes 255
+		static constexpr std::array<uint8_t, 16> alphaOfEachByte = Channels == 4
+			? std::array<uint8_t, 16>{ 3, 3, 3, 0xFF, 7, 7, 7, 0xFF, 11, 11, 11, 0xFF, 15, 15, 15, 0xFF }
+			: std::array<uint8_t, 16>{ 1, 0xFF, 3, 0xFF, 5, 0xFF, 7, 0xFF, 9, 0xFF, 11, 0xFF, 13, 0xFF, 15, 0xFF };
+		const uint8x16_t pixels = vld1q_u8(bytes);
+		const uint8x16_t alphaBytes = Channels == 4 ? vreinterpretq_u8_u32(vdupq_n_u32(0xFF000000u)) : vreinterpretq_u8_u16(vdupq_n_u16(0xFF00));
+		const uint8x16_t multipliers = vorrq_u8(vqtbl1q_u8(pixels, vld1q_u8(alphaOfEachByte.data())), alphaBytes);
+		return { vmull_u8(vget_low_u8(pixels), vget_low_u8(multipliers)), vmull_high_u8(pixels, multipliers) };
+	}
+
+	IMAGE_PROCESSING_SIMD_INLINE Dwords16 zeroDwords16() noexcept { return { vdupq_n_u32(0), vdupq_n_u32(0), vdupq_n_u32(0), vdupq_n_u32(0) }; }
+
+	IMAGE_PROCESSING_SIMD_INLINE Dwords16 loadDwords16(const uint32_t* dwords) noexcept
+	{
+		return { vld1q_u32(dwords), vld1q_u32(dwords + 4), vld1q_u32(dwords + 8), vld1q_u32(dwords + 12) };
+	}
+
+	IMAGE_PROCESSING_SIMD_INLINE void storeDwords16(uint32_t* dwords, Dwords16 values) noexcept
+	{
+		vst1q_u32(dwords, values.dwords0);
+		vst1q_u32(dwords + 4, values.dwords1);
+		vst1q_u32(dwords + 8, values.dwords2);
+		vst1q_u32(dwords + 12, values.dwords3);
+	}
+
+	// The 16 premultiplied words of loadSixteenPremultipliedWords added to their sums
+	template <size_t Channels>
+	IMAGE_PROCESSING_SIMD_INLINE Dwords16 addSixteenPremultipliedBytes(Dwords16 sums, const uint8_t* bytes) noexcept
+	{
+		const Words16 words = loadSixteenPremultipliedWords<Channels>(bytes);
+		return { vaddw_u16(sums.dwords0, vget_low_u16(words.low)), vaddw_high_u16(sums.dwords1, words.low),
+			vaddw_u16(sums.dwords2, vget_low_u16(words.high)), vaddw_high_u16(sums.dwords3, words.high) };
+	}
+
+	// 16 dwords as 16 floats: the first 8 go to first
+	IMAGE_PROCESSING_SIMD_INLINE void dwordsAsFloats(Dwords16 dwords, Floats8& first, Floats8& second) noexcept
+	{
+		first = { vcvtq_f32_u32(dwords.dwords0), vcvtq_f32_u32(dwords.dwords1) };
+		second = { vcvtq_f32_u32(dwords.dwords2), vcvtq_f32_u32(dwords.dwords3) };
+	}
+
+	template <size_t Channels>
+	IMAGE_PROCESSING_SIMD_INLINE void loadSixteenPremultipliedBytesAsFloats(const uint8_t* bytes, Floats8& first, Floats8& second) noexcept
+	{
+		wordsAsFloats(loadSixteenPremultipliedWords<Channels>(bytes), first, second);
 	}
 
 	// 4 RGB pixels as 4 floats each, the 4th 0: pixels 0 and 1 go to pixels01. Reads 16 bytes, 4 past the pixels.
@@ -337,6 +429,14 @@ namespace ImageProcessing::Detail::Neon
 	IMAGE_PROCESSING_SIMD_INLINE Rgb32PixelTails rgb32PixelTails(uint8_t tailValue) noexcept
 	{
 		return vreinterpretq_u8_u32(vdupq_n_u32(static_cast<uint32_t>(tailValue) << 24));
+	}
+
+	// values0..3 hold 8 pixels of 4 floats; each pixel's 4th byte is its tail's, not its 4th float's. Only written to the destination.
+	IMAGE_PROCESSING_SIMD_INLINE void writeEightRgbxPixels(uint8_t* dest, Floats8 values0, Floats8 values1, Floats8 values2, Floats8 values3, Rgb32PixelTails pixelTails) noexcept
+	{
+		const uint8x16_t colorBytes = vreinterpretq_u8_u32(vdupq_n_u32(0x00FFFFFFu));
+		storeThirtyTwoBytesNonTemporal(dest, vorrq_u8(vandq_u8(packSixteenFloatsToBytes(values0, values1), colorBytes), pixelTails),
+			vorrq_u8(vandq_u8(packSixteenFloatsToBytes(values2, values3), colorBytes), pixelTails));
 	}
 
 	// values0..2 hold the 8 pixels' 24 color floats. Only written to the destination.

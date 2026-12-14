@@ -270,6 +270,8 @@ E-core alone. Pi: GCC 14.2, three alternating rounds. Full tables in the [12600K
 - Every downscale takes 25-63% less time on the P-core, 37-73% on the E-core, 42-64% on the Pi. The mildest gains least.
 - On the P-core every downscale beats `QImage::scaled` with Area: 0.13-0.85 of its time. The opaque 4-byte downscales,
   1.25-1.75x behind it with Lanczos3, run at 0.59-0.85.
+- Since then, downscales of 1.5 source pixels per dest pixel and more take Area's integer path: 14-54% less time again on
+  the P-core, 26-70% on the Pi ("Area's integer path on downscales"). The figures above predate it.
 
 ## What the design rests on
 
@@ -1492,6 +1494,90 @@ Where every x run is padded to 4 taps, 4-float pixels at NEON, AVX2 and AVX take
   at SSE4.1"). Under MSVC a triple's windows and broadcast weights outgrow the 16 registers, and part of them goes
   through the stack.
 
+### Area's integer path on downscales
+
+`resizeArea` serves `ResizeKernel::Area` where no axis is upscaled and the source has 1.5 or more pixels per dest pixel;
+every other Area resize takes the filters' kernels with Area's weights. Each dest row is summed down its source rows,
+then filtered across (`resize/area_resize.inl`, compiled per level):
+- The whole-covered rows are summed as integers, 16 bytes at a time: bytes in 16-bit lanes, up to 257 rows per sum.
+- The partly covered head and tail rows are added by their weights, in float.
+- A horizontal box then runs over that row of column values.
+
+Straight alpha is summed as exact premultiplied products, color x alpha and alpha x 255, in 32-bit lanes; the scale
+divides by 255. The tests compare against a double-precision reference, which bytes premultiplied and rounded first fail.
+- 33025 rows per sum at most: x64 converts a 32-bit lane to float as signed.
+- The SIMD sum takes tightly packed pixels: against scalar code, 4K -> 1080p RGBA32 83% less time, 4K -> 200x113 RGBA32
+  78% (the PC's log, "Area's integer path"). Pixel strides above the channel count stay scalar (`sumStraightAreaRows`).
+
+Against the float path at 88053f6 (the PC's and the Pi's logs, "Area's integer path"):
+
+| Scenario | P-core | P-cores, T | Pi, GCC | Pi, GCC, T |
+|---|---:|---:|---:|---:|
+| 101 MP -> 720p | -40% | -1% | -65% | -11% |
+| 24 MP -> 1620x1080 | -31% | -18% | -40% | -38% |
+| 21 MP -> 175x117 | -38% | - | -69% | - |
+| 4K -> 1080p RGB32 | -28% | - | -49% | - |
+| 4K -> 1080p RGBA32 | -30% | -14% | -42% | -45% |
+| 4K -> 1600x900 | -14% | - | -26% | - |
+| 4K -> 200x113 RGB32 | -48% | -39% | -67% | +6% |
+| 4K -> 64x64 | -37% | -24% | -70% | +10% |
+| 1080p -> 120x68 | -54% | - | -67% | - |
+
+- Every downscale on the integer path takes 14-54% less time single-threaded on the P-core, 26-70% on the Pi; 4K -> 1080p,
+  the 2x that had gained least from Area's weights on the P-core, 28-31%.
+- With threads the PC's rows are level to 40% faster. The Pi's 4K -> 64x64 and 4K -> 200x113 RGB32 lose 6-10% (open
+  lead 34).
+- Grayscale8 is not a goal: 7% less time at 4K -> 1080p on the P-core, 34% on the Pi.
+
+The threshold comes from a sweep of 1080p to 1.1x-3x smaller per axis (both logs):
+- 1.1x per axis, 1.21 source pixels per dest pixel: slower than the float path, RGB32 and RGBA32 +8% and +19% on the
+  P-core, +34% and +26% on the Pi.
+- 1.25x, 1.56 source pixels per dest pixel: faster, -7% and -4% on the P-core, -16% and -23% on the Pi.
+- The Pi's 1.75x loses inside the threshold (open lead 37).
+
+### Area's whole rows: two side by side, more through a row of sums
+
+Up to two whole rows are read side by side in one pass, summed in registers. More are summed two at a time into a row of
+sums (`addRowsToSums`), which the pass then adds in place of the rows.
+- The Pi, against 8 rows side by side per pass: 4K -> 64x64, 4K -> 200x113 RGB32, 21 MP -> 175x117 and 1080p -> 120x68
+  from 34-40% less time than the float path to 67-70%, 4K -> 200x113 RGBA32 from 56% to 68% (its log).
+- The side-by-side pass has no chunk loop. Without it the Pi's 4K -> 1080p RGB32 went from 26% less time than the float
+  path to 49.5%: 2 whole rows a dest row, a count the chunks did not change. GCC's code for the pass with the loop was not
+  read.
+- The PC single-threaded, against 8 rows side by side per pass: 11-20% more time where a dest row covers 3 or more whole
+  rows (open lead 35).
+
+### Area's column windows of one length, written into the dest row
+
+Every dest column's window spans the axis's longest footprint, zero-padded, the resize's scale folded into its weights
+(`buildAreaColumnWindows`). A window that would pass the source's end starts earlier, its leading taps 0.
+- Against a window per dest column, RGB32 and RGBA32 on the P-core: 1-13 points faster at 1.25x, 1.5x and 2x-3x per axis,
+  16 slower at 1.1x, 2-7 slower at 1.75x (the PC's log).
+- The cost is the longest footprint in every window: 4K -> 1600x900, 4 taps at 2.4x, gains least of the strong
+  downscales (open lead 36).
+
+4-byte pixels go from the windows' sums to bytes in registers, 8 dest pixels at a time (`filterAreaColumnsIntoRow`):
+7-14 points faster than a row of dest values at 1.1x-2.5x per axis on the P-core, 1-4 at 3x. The other layouts write
+their row of dest values through the vertical pass's block writer: against a pixel at a time, 4K -> 1080p RGB24 41% less
+time, Grayscale8 29%.
+
+### Area's straight-alpha boundary row carried
+
+A partly covered tail row is the next dest row's head row, the same source row. Straight alpha converts it once and keeps
+the next row's share in a carry row; opaque bytes are converted twice.
+- Carried, opaque RGB32 lost 2-18 points at every ratio but 2x on the P-core; RGBA32 gained 1-6 from 1.25x, but
+  lost 2 at 2x (the PC's log, a run with Firefox active in 6 of 18 runs).
+
+### Area's column strips
+
+A band runs in strips of dest columns, each over all of the band's dest rows: one strip's rows of column values, sums and
+carry fit the ring budget of the float path's strips (`areaStripWidthFor`, "Column strips").
+- Full-width rows for 101 MP -> 720p are 186 KB of column values and 93 KB of sums per thread, against the Pi's 256 KB
+  share of L2.
+- The Pi with threads, against full-width rows: 101 MP -> 720p from +42% against the float path to -11%, 24 MP from +40%
+  to -38%, 4K -> 200x113 RGBA32 from +24% to +3%. Single-threaded within 4 points, 4K -> 720p 12 faster (its log).
+- The PC's budget, 256 KB, splits only 101 MP -> 720p of the benchmark's rows, into two strips.
+
 ## Experiments that lost
 
 1. **Weight broadcasts instead of the lane permute on ARM** (8429a19, reverted).
@@ -1717,6 +1803,14 @@ Where every x run is padded to 4 taps, 4-float pixels at NEON, AVX2 and AVX take
     instructions, ~110 M cycles of 15000 M charged to them at 1080p -> 120x68; clang-cl's one `imul` for an exact
     division. By 16 it is a shift. Both compilers' kernels level, three VTune profiles each: those cycles were the
     column loop's drain, charged to the next instructions.
+43. **Area's whole rows 8 side by side per pass** (Pi, not committed), in place of every whole row of a dest row in one
+    pass. With threads, against the float path: 4K -> 64x64 from +40% to +14%, 4K -> 200x113 RGB32 from +29% to +5%,
+    101 MP -> 720p from +5% to +34% (the Pi's log, "Area's integer path").
+44. **Area's dest rows in strips within the row** (Pi, not committed): on top of experiment 43, each dest row summed and
+    filtered a strip of columns at a time. With threads it lost against experiment 43 on 101 MP -> 720p, +43%
+    against the float path, 4K -> 64x64, +24%, the 4K -> 200x113 rows, +20% and +25%, and 4K -> 1080p RGBA32; the other
+    threaded rows were level or faster. One throttle sample of 83 read 600 MHz
+    in that run.
 
 ## Open leads
 
@@ -1974,12 +2068,21 @@ Where every x run is padded to 4 taps, 4-float pixels at NEON, AVX2 and AVX take
     on the 8500T with 54b7a6b, padded; 24 MP, 4K -> 720p and 4K -> 1600x900 1-3% slower on the P-core since cf1340b,
     padded too. At SSE4.1 the steps' pointers are formed after the index loop, 6 instructions and a reload more a
     column ("The block loop steps its pointers where a level has four chains").
-34. **No kernel of Area's own:** Area runs the filters' kernels with its weights (5cc5594). A run's weights are equal but
-    at its two ends, which the general kernels do not use. Untried:
-    - the interior pixels summed, then one multiply, in place of a multiply-add per tap;
-    - interior sums in 16-bit integers from the bytes, with no float conversion: 255 x 257 fits, so a run of up to 257
-      pixels per axis;
-    - whole-number ratios (2x, 3x), which have no fractional ends: a plain average.
-35. **Area's 2x downscales gain least on the P-core:** 4K -> 1080p 31-35% less time than Lanczos3, against 43-50% on the
-    E-core and 51-53% on the Pi; 256x144 -> 128x72, also 2x, gains 41-47% on the P-core (the PC's and the Pi's logs,
-    "Area against Lanczos3 on downscales"). Unprofiled.
+34. **Area's integer path on the Pi with threads:** 4K -> 64x64 10% and 4K -> 200x113 RGB32 6% slower than the float path
+    (the Pi's log, "Area's integer path"). Both fit one column strip. 4K -> 64x64 reads its 33 MB source at about 3.2 GB/s
+    on one thread and 2.65 GB/s on four, the float path at 2.9 GB/s on four. Not traced.
+35. **Area's row-major sums cost the PC single-threaded:** against 8 whole rows side by side per pass (experiment 43), the
+    committed form takes 11-20% more time on the P-core where a dest row covers 3 or more whole rows: 101 MP -> 720p,
+    24 MP, 21 MP -> 175x117, 4K -> 720p, 4K -> 200x113 RGB32, 4K -> 64x64 (the PC's log, "Area's integer path").
+    - The rows of at most 2 whole rows, whose code row-major sums leave alone, read 3-14% slower too, with no placement
+      control: the shares of the column strips and of placement are not separated.
+    - On the Pi the same change gains 29-36 points on 4K -> 64x64, 4K -> 200x113 RGB32, 21 MP -> 175x117 and
+      1080p -> 120x68, is level on 101 MP and 24 MP, and costs 4K -> 720p 10.
+    - Untried: rows side by side on x64, row-major sums at NEON; a row count from which to sum row-major.
+36. **Area's fixed column windows at 2.4x:** 4K -> 1600x900 takes 14% less time than the float path on the P-core and 26%
+    on the Pi, the least of the strong downscales; every window takes the axis's longest footprint, 4 taps there
+    ("Area's column windows of one length"). A window length per column phase is untried.
+37. **The Pi's 1.75x per axis:** RGB32 8.5% and RGBA32 2.4% slower than the float path, where 1.5x and 2x take 18-41% less
+    time (the Pi's log, ratio sweep). Inside the threshold. Unprofiled; the sweep predates row-major sums and strips.
+38. **The threshold's mild end on the Pi:** 2.8 MP -> 1920x1280, 1.07x per axis, takes 15% less time on the integer path,
+    where the sweep's 1.1x takes 34% more (the Pi's log). The threshold sends both to the float path. Unexplained.

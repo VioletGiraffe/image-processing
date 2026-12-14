@@ -526,6 +526,8 @@ namespace
 		{ 1024, 1024, 1, 1 },
 		// A tall y window splits even a narrow dest into column strips, the last partial
 		{ 600, 600, 150, 6 },
+		// Wide enough for Area's column strips in every layout
+		{ 24000, 6, 4000, 2 },
 		// Small enough for the threading test to fall back to serial despite the pool
 		{ 640, 480, 16, 12 },
 	};
@@ -727,16 +729,20 @@ TEST_CASE("Scaled crops match equivalent tightly packed images", "[resize][sourc
 
 		const Rect sourceRect{ 2, 1, 3, 3 };
 		const TestImage packedCrop = tightlyPackedCrop(source, sourceRect);
-		// Area: x upscaled, so Catmull-Rom runs beside y's area runs
 		for (const auto kernel : { ImageProcessing::ResizeKernel::Auto, ImageProcessing::ResizeKernel::Area })
 		{
-			CAPTURE(static_cast<int>(kernel));
-			TestImage croppedResult(5, 2, channels, pixelStride, 3, 0x1c);
-			TestImage packedResult(5, 2, channels, pixelStride, 1, 0xe3);
+			// Area at 5x2: x upscaled, so Catmull-Rom runs beside y's area runs. At 1x1: 9 source pixels a dest pixel, the integer path.
+			constexpr std::pair<uint64_t, uint64_t> destSizes[]{ { 5, 2 }, { 1, 1 } };
+			for (const auto& [destWidth, destHeight] : destSizes)
+			{
+				CAPTURE(static_cast<int>(kernel), destWidth, destHeight);
+				TestImage croppedResult(destWidth, destHeight, channels, pixelStride, 3, 0x1c);
+				TestImage packedResult(destWidth, destHeight, channels, pixelStride, 1, 0xe3);
 
-			resize(croppedResult, source, sourceRect, nullptr, simdCap, kernel);
-			resize(packedResult, packedCrop, {}, nullptr, simdCap, kernel);
-			requirePixelsEqual(croppedResult, packedResult);
+				resize(croppedResult, source, sourceRect, nullptr, simdCap, kernel);
+				resize(packedResult, packedCrop, {}, nullptr, simdCap, kernel);
+				requirePixelsEqual(croppedResult, packedResult);
+			}
 		}
 	};
 
@@ -1014,6 +1020,29 @@ TEST_CASE("Area matches a direct double-precision reference for every pixel layo
 
 			TestImage dest(job.destWidth, job.destHeight, channels, pixelStride);
 			resize(dest, source, {}, nullptr, simdCap, ImageProcessing::ResizeKernel::Area);
+			requireResizeMatchesReference(dest, source, ImageProcessing::ResizeKernel::Area);
+		}
+	}
+}
+
+// Straight alpha with a pixel stride above its channel count is summed one pixel at a time, not by the SIMD form
+TEST_CASE("Area matches a direct double-precision reference for two straight-alpha channels in four-byte pixels", "[resize][area][reference]")
+{
+	std::mt19937 randomEngine(20261213);
+	// The second job is wide enough to split into column strips
+	constexpr ResizeJob jobs[] = { { 37, 29, 10, 7 }, { 6001, 5, 2000, 2 } };
+	for (const SimdLevel simdLevel : supportedSimdLevels())
+	{
+		CAPTURE(simdLevelName(simdLevel));
+		for (const ResizeJob& job : jobs)
+		{
+			CAPTURE(job.srcWidth, job.srcHeight, job.destWidth, job.destHeight);
+			TestImage source(job.srcWidth, job.srcHeight, 2, 4);
+			source.alphaKind = AlphaKind::Straight; // Random color may exceed alpha
+			fillLogicalBytes(source, randomEngine);
+
+			TestImage dest(job.destWidth, job.destHeight, 2, 4);
+			resize(dest, source, {}, nullptr, simdLevel, ImageProcessing::ResizeKernel::Area);
 			requireResizeMatchesReference(dest, source, ImageProcessing::ResizeKernel::Area);
 		}
 	}

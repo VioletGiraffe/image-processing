@@ -16,9 +16,9 @@ SOURCES += \
 	$$PWD/cimageresizer_simd_sse41.cpp \
 	$$PWD/cpu_cache.cpp
 
-# Each cimageresizer_simd_<level>.cpp compiles cimageresizer_simd.inl for its instruction set.
+# Each cimageresizer_simd_<level>.cpp compiles cimageresizer_simd.inl and area_resize.inl for its instruction set.
 # Each compiles to nothing on other architectures, so none is listed conditionally: a macOS universal build compiles every TU for both.
-OTHER_FILES += $$PWD/cimageresizer_simd.inl
+OTHER_FILES += $$PWD/cimageresizer_simd.inl $$PWD/area_resize.inl
 
 # The AVX and AVX2 kernels need every intrinsic VEX-encoded, the 128-bit ones included: a legacy SSE encoding stalls for
 # tens of cycles per instruction whenever the process left the upper YMM state dirty, which any AVX-using host
@@ -45,7 +45,7 @@ OTHER_FILES += $$PWD/cimageresizer_simd.inl
 	avx2Compiler.commands = $$QMAKE_CXX -c $$KERNEL_CXXFLAGS /arch:AVX2 /QIntel-jcc-erratum ${QMAKE_FILE_IN} -Fo${QMAKE_FILE_OUT}
 	avxCompiler.commands = $$QMAKE_CXX -c $$KERNEL_CXXFLAGS /arch:AVX ${QMAKE_FILE_IN} -Fo${QMAKE_FILE_OUT}
 	# The VS project generator scans no includes for an extra compiler: only these reach the rules' inputs
-	for(kernelLevel, $$list(avx2 avx)): $${kernelLevel}Compiler.depends = $$PWD/cimageresizer_simd.inl $$PWD/simd_primitives_$${kernelLevel}.h $$PWD/simd_support.h $$PWD/resize_internal.h $$PWD/cimageresizer.h
+	for(kernelLevel, $$list(avx2 avx)): $${kernelLevel}Compiler.depends = $$PWD/cimageresizer_simd.inl $$PWD/area_resize.inl $$PWD/simd_primitives_$${kernelLevel}.h $$PWD/simd_support.h $$PWD/resize_internal.h $$PWD/cimageresizer.h
 } else:contains(QT_ARCH, x86_64) {
 	# The option keeps jumps off 32-byte boundaries, as /QIntel-jcc-erratum does: on the Skylake family such a jump is not held
 	# in the decoded cache, and the kernels' speed changes by up to 20% with where their jumps fall.
