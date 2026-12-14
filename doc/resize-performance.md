@@ -1554,6 +1554,10 @@ sums (`addRowsToSums`), which the pass then adds in place of the rows.
   RGBA32 and 256x144 RGBA32 9%, the other color rows 2-3%, the P-core level, the P-cores with threads level to 11% less
   (both logs). Kept with a known loss: on the Pi, threaded 1080p -> 240p and 24 MP 9-14% slower in four runs, cause
   unknown (open lead 40).
+- The pass's whole rows are written out, the second behind a test of the count, not looped over. On the Pi's Clang build
+  the loop ran 4K -> 1080p RGB24 at 26.4-37 ms over four code placements, written out at 25 ms at all three tried.
+  Against the loop: the Pi, Clang 2x-3x downscales 3-34% less time and 256x144 9-31%, GCC 2-14%; the PC's touched rows
+  mostly 2-8% less, with rows the change does not run moved by up to +16% on the E-core (both logs).
 
 ### Area's column windows of one length, written into the dest row
 
@@ -2110,7 +2114,8 @@ carry fit the ring budget of the float path's strips (`areaStripWidthFor`, "Colu
     points on 4K -> 720p, RGB32, RGBA32 and 256x144, GCC's led on 4K -> 1600x900 and RGB24 (the Pi's log, "Area's
     integer path"). Pairing GCC's window loads like Clang's left the time level (experiment 46). Most of the lead is in
     the vertical sums: GCC added the whole rows' sums to 0.0, 16 float-pipe operations per 16 bytes against Clang's 12;
-    the add is gone since ("Area's whole rows"). Untried: Clang measured again against GCC since both changes.
+    the add is gone since ("Area's whole rows"). Clang's afa4d1a build also had the whole rows' loop badly placed: with
+    the rows written out, Clang takes 4K -> 1080p RGB32 23.4 ms, GCC 24.6. Untried: the other rows compared again.
     - Grayscale8, 9% slower under GCC with the windows of the other layouts written out: GCC put two alignment `nop`s on
       each dest pixel's path into the 1-channel tap loop. Untried: the 1- and 2-channel windows' taps written out too.
       Grayscale is the lowest priority.

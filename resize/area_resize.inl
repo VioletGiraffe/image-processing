@@ -57,6 +57,7 @@ namespace ImageProcessing::Detail::IMAGE_PROCESSING_SIMD_LEVEL
 			static_assert(PremultipliedChannels == 0 || PremultipliedChannels == 2 || PremultipliedChannels == 4);
 			static_assert((Head || !HeadCarried) && (Tail || !CarryOut) && !(Accumulate && (Head || Tail)));
 			assert(FromSums || fullCount <= maxRowsSideBySide);
+			static_assert(maxRowsSideBySide == 2, "the whole rows' loads below are written out for 2");
 			constexpr bool premultiplied = PremultipliedChannels != 0;
 			// seeded: the sums start from the column values, the carry or the head row.
 			// Otherwise they take their first term by assignment: GCC keeps an add to 0.0.
@@ -135,22 +136,22 @@ namespace ImageProcessing::Detail::IMAGE_PROCESSING_SIMD_LEVEL
 				}
 				else if (fullCount != 0)
 				{
-					// A byte offset, not a stepped pointer: past the last row, a pointer would leave the image
-					size_t rowOffset = i;
+					// fullCount is 1 or 2, written out: a loop over them ran up to 1.4x slower at some code placements (Clang on the Pi)
+					const uint8_t* const firstRow = fullRows + i;
 					Floats8 sumsFirst, sumsSecond;
 					if constexpr (premultiplied)
 					{
-						Dwords16 blockSums = zeroDwords16();
-						for (size_t row = 0; row < fullCount; ++row, rowOffset += rowStep)
-							blockSums = addSixteenPremultipliedBytes<PremultipliedChannels>(blockSums, fullRows + rowOffset);
+						Dwords16 blockSums = addSixteenPremultipliedBytes<PremultipliedChannels>(zeroDwords16(), firstRow);
+						if (fullCount == 2)
+							blockSums = addSixteenPremultipliedBytes<PremultipliedChannels>(blockSums, firstRow + rowStep);
 
 						dwordsAsFloats(blockSums, sumsFirst, sumsSecond);
 					}
 					else
 					{
-						Words16 blockSums = zeroWords16();
-						for (size_t row = 0; row < fullCount; ++row, rowOffset += rowStep)
-							blockSums = addSixteenBytes(blockSums, fullRows + rowOffset);
+						Words16 blockSums = addSixteenBytes(zeroWords16(), firstRow);
+						if (fullCount == 2)
+							blockSums = addSixteenBytes(blockSums, firstRow + rowStep);
 
 						wordsAsFloats(blockSums, sumsFirst, sumsSecond);
 					}

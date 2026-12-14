@@ -1041,6 +1041,57 @@ the clock read 1.8 GHz under load (the scratch script that became `run_concurren
 - 1080p -> 240p's four copies are not reliable: their timed parts, 25 samples of 5-12 ms, are short against each
   copy's source generation, so the copies overlap only partly. A single later round read 7.3-9.4 ms against these 12.3-12.5.
 
+## Clang's multiply-add contraction, and Area's whole rows written out
+
+Clang 22 with `-ffp-contract=fast` against afa4d1a, five alternating rounds, median of the rounds' ratios. No throttle flag
+set during the runs, 1.8 GHz in every 5 s sample, at most 78 C. Rows within 2% left out.
+
+| Auto (Lanczos3 / Catmull-Rom) | afa4d1a, min ms | Contraction |
+|---|---:|---:|
+| 4K -> 1080p RGB24 / RGB32 / RGBA32 | 133.70 / 131.49 / 160.67 | -5.8% / -5.6% / -5.6% |
+| 4K -> 1600x900 RGB32 | 127.30 | -5.5% |
+| 2.8 MP -> 1920x1280 RGB32 | 61.25 | -2.8% |
+| 4K -> 64x64 RGB32 | 85.54 | -3.1% |
+| 256x144 -> 128x72 RGB32 / RGBA32 | 0.55 / 0.66 | -6.1% / -6.9% |
+| 4K -> 1080p RGBA32, T | 50.15 | -10.4% |
+| 4K -> 1080p RGB24, T | 37.57 | -4.9% |
+| 24 MP -> 1620x1080 RGB32, T | 92.28 | -6.4% (min to min -1.8%) |
+| 4K -> 200x113 RGB32, T | 30.68 | -3.1% |
+
+Area with the whole rows looped over: 1080p -> 240p -5%, 4K -> 1080p RGB24 +27%. The RGB24 row's hot loops have the same
+instructions in both builds, 0x1c8 bytes apart; perf moved its samples from the column windows (8869 -> 7258) to the
+whole rows' sums (5938 -> 11595), at the same instruction count over fixed work. The same row, ms, five rounds:
+
+| Build | Looped over | Written out |
+|---|---:|---:|
+| afa4d1a | 26.4 | 25.0 |
+| Contraction | 33.7 | 24.9 |
+| afa4d1a, `-falign-loops=32` | 35.9-37.3 | - |
+| Contraction, `-falign-loops=32` | 36.8-36.9 | 25.0-25.1 |
+
+Written out against looped over (Area, five rounds, median of the rounds' ratios; min to min agrees within 2 points
+unless given). Unlisted rows within 2.5%, but for 1080p at native size, a path the change leaves alone: median -6..-9%
+under Clang, min to min within 3.6% on both compilers.
+
+| Scenario | Clang 22, afa4d1a, min ms | Clang, written out | Clang, written out + contraction | GCC 14, afa4d1a, min ms | GCC, written out |
+|---|---:|---:|---:|---:|---:|
+| 4K -> 1080p RGB32 | 35.40 | -33.8% | -33.8% | 25.82 | -4.7% |
+| 4K -> 1080p RGBA32 | 39.18 | -12.8% | -12.6% | 38.06 | -14.0% |
+| 4K -> 1080p RGB24 | 26.28 | -6.3% | -5.8% | 27.33 | -4.0% |
+| 4K -> 1080p Grayscale8 | 15.96 | -17.7% | -17.0% | 14.61 | -2.2% |
+| 4K -> 1600x900 RGB32 | 41.04 | -13.6% | -13.8% | 39.39 | -5.2% |
+| 24 MP -> 1620x1080 RGB32 | 87.81 | -3.2% | -5.0% | 83.42 | -2.1% (min -0.5%) |
+| 256x144 -> 128x72 RGB32 | 0.17 | -31.0% | -31.5% | 0.13 | -3.0% |
+| 256x144 -> 128x72 RGBA32 | 0.18 | -9.4% | -11.8% | 0.17 | -10.7% |
+| 1080p -> 240p RGB32 | 5.48 | -0.2% | -5.2% | 5.21 | +0.5% |
+| 720p -> 4K RGBA32, T | 26.28 | +3.5% | +2.0% (min -1.0%) | 40.60 | +1.1% |
+
+- The loop of at most 2 rows inside the element loop ran 26.4-37 ms on the RGB24 row at four placements, written out
+  25 ms at all three tried.
+- Clang's afa4d1a build had 4K -> 1080p RGB32 at 35.4 ms against GCC's 25.8; written out, Clang's takes 23.4.
+- Contraction against written out alone: 1080p -> 240p -5%, 24 MP -2%, the rest within 2.5%.
+- The full suite passes on GCC and Clang with both changes.
+
 ## Experiments that lost
 
 **2. An early return and register-held span state in `prepareRun`.** Both together cost 2-5% single-threaded and nothing
