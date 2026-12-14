@@ -77,6 +77,14 @@ consists of, is in [throughput-ceiling.md](throughput-ceiling.md).
   benchmarks build them, and the AVX2 kernels' jump padding is an assembler option that LTO would drop at the link.
   Against MSVC's link-time code generation at 5a4d2c3 (8500T): the AVX and AVX2 kernels the same; the SSE4.1 ones
   differ, and time level (experiment 41).
+- GCC and Clang may fuse a multiply and an add across statements: `-ffp-contract=fast`, GCC's default and set for Clang in
+  `resize.pri`. clang-cl and MSVC keep their defaults. On the Pi, Clang's contraction takes Lanczos3's 2x downscales 5-6%
+  less time, threaded 4K -> 1080p RGBA32 10%, Area's 1080p -> 240p 5% (its log).
+  - Under a baseline with FMA, such as `-march=x86-64-v3`, the SSE4.1 and AVX kernels' multiplies and adds fuse too:
+    those intrinsics are plain vector arithmetic in GCC's headers. CI's Linux GCC job, on an amd64v3 Ubuntu image,
+    computes as a `-march=x86-64-v3` build does; its compiler's default `-march` is unverified.
+  - A product rounded in one code path can be fused in another: a threaded resize's first row of a band can then differ
+    by 1 in a byte from the serial resize's carried row, which the threading test allows.
 - Disassemble the executable or a kernel's object: `objdump -d -C`, or `dumpbin /disasm` with the PDB next to it. The
   scripts read the instruction bytes: no `--no-show-raw-insn`. macOS's objdump prints Apple's syntax (`fmla.4s`), which
   they read too.

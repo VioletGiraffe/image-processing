@@ -20,6 +20,10 @@ SOURCES += \
 # Each compiles to nothing on other architectures, so none is listed conditionally: a macOS universal build compiles every TU for both.
 OTHER_FILES += $$PWD/cimageresizer_simd.inl $$PWD/area_resize.inl
 
+# Clang may fuse a multiply and an add across statements, as GCC does by default: Clang's default fuses within one expression only.
+# Not clang-cl or MSVC: they keep their defaults.
+contains(QMAKE_COMPILER, clang): QMAKE_CXXFLAGS += -ffp-contract=fast
+
 # The AVX and AVX2 kernels need every intrinsic VEX-encoded, the 128-bit ones included: a legacy SSE encoding stalls for
 # tens of cycles per instruction whenever the process left the upper YMM state dirty, which any AVX-using host
 # does. GCC and Clang, clang-cl included, get that per function from the target attribute; MSVC only has the per-TU
