@@ -87,6 +87,9 @@ Access and per-machine setup are in `AGENTS.local.md`, git-ignored, where it exi
 - A P-core and an E-core series run at once (`--pinned P=4 --pinned E=1000`) can collide on memory-bound rows: beside the
   P-core, the E-core's 1080p -> 4K nearest-neighbor rows read 9.4 ms against 5.6 in most rounds of one build, and 5.7 ms
   in every round alone (the PC's log, "Area against Lanczos3 on downscales"). Read the E-core from a series run alone.
+- Series run at once (`--pinned` repeated) drift apart: each core soon runs another scenario, so they do not measure N
+  copies of one resize at once. On the Pi, four such series hit the soft temperature limit within minutes, the clock down
+  to 1.5 GHz.
 - To compare event counts between two builds (`perf stat`), give both the same work: `--benchmark-warmup-time 0
   --benchmark-samples 300 --benchmark-no-analysis` on one scenario. With the defaults, Catch2's warm-up and its analysis
   vary the work, and its analysis's resampling adds a large count of its own (the Pi's log, "Area's integer path").

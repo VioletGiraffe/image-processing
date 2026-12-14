@@ -1010,6 +1010,35 @@ a strip's column values then take about 15 KB, half the L1D. Against 0044534, th
   remove the change's threaded loss.
 - With threads, the strongest downscales gain from the narrow strips: 101 MP -> 720p 22%, 4K -> 200x113 8-13%.
 
+Four copies of one resize at once, one single-threaded process pinned to each core, against one process alone and against
+the library's threads (pool); 0044534 against dcd9cc3, three alternating rounds, ms as the median of the rounds' means
+(the four copies' mean within a round). Each run started at or below
+65 C, with 6-25 samples so that no run held full load past 11 s: the SoC peaked at 73 C, no throttle flag was set, and
+the clock read 1.8 GHz under load (a scratch script, `four_copies.py`).
+
+| Scenario | Alone | Four at once, each | Four / alone | Pool | Four / 4 against pool |
+|---|---:|---:|---:|---:|---:|
+| 101 MP -> 720p RGB32 | 184.46 | 756.38 | 4.10x | 188.62 | 1.00x |
+| 24 MP -> 1620x1080 RGB32 | 83.76 | 159.29 | 1.90x | 38.74 | 1.03x |
+| 4K -> 1080p RGBA32 | 40.92 | 51.94 | 1.27x | 13.60 | 0.95x |
+| 4K -> 1080p RGB32 | 28.32 | 49.54 | 1.75x | - | - |
+| 1080p -> 240p RGB32 | 5.48 | 12.31 | 2.25x | 2.90 | 1.06x |
+
+| Scenario | dcd9cc3 alone | Four at once | Pool |
+|---|---:|---:|---:|
+| 101 MP -> 720p RGB32 | -0.1% | -5.7% | +0.1% |
+| 24 MP -> 1620x1080 RGB32 | +1.4% | +5.3% | +10.5% |
+| 4K -> 1080p RGBA32 | -6.0% | -4.9% | +0.0% |
+| 4K -> 1080p RGB32 | -5.0% | +2.1% | - |
+| 1080p -> 240p RGB32 | -2.3% | +2.8% | +10.1% |
+
+- Four single-threaded resizes at once deliver the pool's throughput within 6% (0044534): a quarter of four copies'
+  time against one pooled resize.
+- Next to three others, a resize takes 1.3x (RGBA32, the most arithmetic per byte) to 4.1x (101 MP) its time alone.
+  101 MP takes its single-threaded time in the pool too: one core already reads all the memory the Pi gives.
+- dcd9cc3's threaded loss on 24 MP and 1080p -> 240p, +10% in the pool for the fifth time, is +3% to +5% with four
+  processes.
+
 ## Experiments that lost
 
 **2. An early return and register-held span state in `prepareRun`.** Both together cost 2-5% single-threaded and nothing
