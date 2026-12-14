@@ -1014,7 +1014,7 @@ Four copies of one resize at once, one single-threaded process pinned to each co
 the library's threads (pool); 0044534 against dcd9cc3, three alternating rounds, ms as the median of the rounds' means
 (the four copies' mean within a round). Each run started at or below
 65 C, with 6-25 samples so that no run held full load past 11 s: the SoC peaked at 73 C, no throttle flag was set, and
-the clock read 1.8 GHz under load (a scratch script, `four_copies.py`).
+the clock read 1.8 GHz under load (the scratch script that became `run_concurrent_copies.py`, the same method).
 
 | Scenario | Alone | Four at once, each | Four / alone | Pool | Four / 4 against pool |
 |---|---:|---:|---:|---:|---:|
@@ -1038,6 +1038,8 @@ the clock read 1.8 GHz under load (a scratch script, `four_copies.py`).
   101 MP takes its single-threaded time in the pool too: one core already reads all the memory the Pi gives.
 - dcd9cc3's threaded loss on 24 MP and 1080p -> 240p, +10% in the pool for the fifth time, is +3% to +5% with four
   processes.
+- 1080p -> 240p's four copies are not reliable: their timed parts, 25 samples of 5-12 ms, are short against each
+  copy's source generation, so the copies overlap only partly. A single later round read 7.3-9.4 ms against these 12.3-12.5.
 
 ## Experiments that lost
 

@@ -2133,7 +2133,7 @@ carry fit the ring budget of the float path's strips (`areaStripWidthFor`, "Colu
     - Nor a strip's column values overflowing the A72's 32 KB L1D: strips of 15 KB of column values leave the change's
       threaded loss in place, and cost every single-threaded downscale 9-30% (the Pi's log).
     - Four single-threaded processes at once, one per core, show 3-5% of the pool's 10% on the same two rows (the Pi's
-      log, "Area's integer path").
+      log, "Area's integer path"); 1080p -> 240p's four-process figure is unreliable there.
     - The row-sum change stays for its single-threaded gains: reverting it is the fallback. Untried: the refill event
       sampled with threads, per thread; the vertical pass's loops compared instruction by instruction between the builds.
 41. **Area's strips on the Pi with threads:** a 24 KB strip budget, a fifth of the 128 KB the ring budget gives, takes

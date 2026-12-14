@@ -29,6 +29,9 @@ Treat those documents as project memory: update them with any change to the kern
   `compare_benchmark_rounds.py` prints the tables.
   - A series pinned to one logical processor gets no threaded rows: the benchmark checks its own affinity and skips
     them. For threaded rows, pin to a whole core type: `--pinned P6=FFF` on the 12600K.
+- `run_concurrent_copies.py` (Linux): one resize in a single-threaded process per core at once, against one alone and
+  against the pool, with a cool-down before each run and the Pi's throttle flags checked; for N resizes run side by side,
+  which `--pinned` series cannot measure. Example scenario: `--scenario "Common pixel layouts|4K to 1080p - RGBA32|25"`.
 - `build_revisions.py`: the tests of git revisions, a tree each; `--patch` for a variant. A history scan: build the
   revisions, one round of them with `run_benchmark_rounds.py`, then `find_benchmark_steps.py` lists the steps.
 - `annotate_vtune_hotspots.py`: a VTune profile summed over each kernel loop of a `dumpbin`/`objdump` listing.
