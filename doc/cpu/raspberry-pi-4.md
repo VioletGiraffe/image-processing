@@ -936,6 +936,80 @@ function pointers; GCC, against 6596ba3, three alternating rounds, 77 samples, a
   1080p -> 240p 8; 4K -> 1600x900 4 fewer.
 - The table build repeats its losses for the third time. Grayscale8 is unchanged.
 
+`perf annotate`, 4K -> 1080p RGB32 on one thread, 0044534: the window functions of GCC and Clang are 91 and 90
+instructions a block of 8 dest pixels once GCC's loads are paired (experiment 46). The whole rows' pass differs: GCC adds
+the sums to 0.0, Clang does not; 16 float-pipe operations per 16 bytes against 12.
+
+The row-sum pass's first term assigned, not added to 0.0, against 0044534; GCC, three alternating rounds, 51 samples, all
+`throttled=0x0` at 1.8 GHz. Its unit tests passed on the Pi:
+
+| Scenario | 0044534, min ms | First term assigned |
+|---|---:|---:|
+| 101 MP -> 720p RGB32 | 182.90 | +0.0% / -0.2% |
+| 24 MP -> 1620x1080 RGB32 | 83.72 | +0.0% / -0.4% |
+| 4K -> 1080p RGBA32 | 40.80 | -6.1% / -6.2% |
+| 4K -> 1080p RGB24 | 28.55 | -5.7% / -5.6% |
+| 4K -> 1080p RGB32 | 28.24 | -7.5% / -7.4% |
+| 4K -> 1080p Grayscale8 | 16.34 | -10.1% / -11.3% |
+| 4K -> 1600x900 RGB32 | 40.43 | -1.1% / -1.8% |
+| 4K -> 720p RGB32 | 23.32 | -5.8% / -6.2% |
+| 1080p -> 240p RGB32 | 5.23 | -2.2% / -0.6% |
+| 256x144 -> 128x72 RGB32 | 0.14 | -6.0% / -6.5% |
+| 256x144 -> 128x72 RGBA32 | 0.18 | -6.3% / -6.1% |
+| 24 MP -> 1620x1080 RGB32, T | 36.80 | +9.0% / +12.1% |
+| 4K -> 1080p RGBA32, T | 13.60 | -0.9% / -0.9% |
+| 4K -> 1080p RGB24, T | 11.34 | -3.6% / -0.6% |
+| 1080p -> 240p RGB32, T | 2.85 | +12.2% / +12.6% |
+| 101 MP -> 720p RGB32, T | 183.59 | +0.2% / +0.6% |
+
+- The other rows, the windows longer than 8 taps included, read -1% to +1.5% on one thread.
+- 1080p -> 240p with threads: 3.21-3.29 ms against 2.85-2.88 in every round. 24 MP: 41.2-42.4 against 36.8, 41.7 and
+  37.8, a reference that itself moves between two levels.
+
+1080p -> 240p, the same two builds, `perf stat` over 300 resizes each (no warm-up, no analysis), user-space counts:
+
+| | 0044534, threads | First term assigned, threads | 0044534, one thread | First term assigned, one thread |
+|---|---:|---:|---:|---:|
+| Mean ms | 3.00-3.02 | 3.22-3.30 | 5.35 | 5.37 |
+| Instructions | 5.47-5.48 G | 5.21-5.29 G | 5.35 G | 5.20 G |
+| Cycles | 9.13-9.24 G | 9.42-9.70 G | 5.80 G | 5.75 G |
+| L1D refills | 28.4-31.3 M | 38.3-40.5 M | 27.5 M | 37.6 M |
+| L2 refills | 57.3-57.5 M | 54.4-55.8 M | 54.0 M | 54.1 M |
+
+- The change runs 3-5% fewer instructions and takes 30-37% more L1D refills, with threads and without. Single-threaded
+  the time is level; with threads the refills cost 7-10%.
+- Sampled on `l1d_cache_refill`, one thread: the 6-tap window function takes 20% of the refills in 0044534, 44% with the
+  change; the vertical sums 64% and 43%. The window function's code is the same in both builds.
+
+Both builds again, and each with Area's strip budget capped at 24 KB (`areaStripWidthFor`, a test patch): at 1080p -> 240p
+a strip's column values then take about 15 KB, half the L1D. Against 0044534, three alternating rounds, 101 samples, all
+`throttled=0x0` at 1.8 GHz:
+
+| Scenario | 0044534, min ms | First term assigned | 0044534, 24 KB strips | First term assigned, 24 KB strips |
+|---|---:|---:|---:|---:|
+| 101 MP -> 720p RGB32 | 182.82 | -0.1% | +17.0% | +13.6% |
+| 24 MP -> 1620x1080 RGB32 | 83.20 | +1.7% | +8.7% | +13.9% |
+| 4K -> 1080p RGBA32 | 40.61 | -6.0% | +10.6% | +3.0% |
+| 4K -> 1080p RGB32 | 28.11 | -5.8% | +12.2% | +4.7% |
+| 4K -> 1600x900 RGB32 | 40.01 | -0.9% | +10.6% | +12.6% |
+| 4K -> 720p RGB32 | 23.09 | -4.2% | +12.6% | +7.1% |
+| 4K -> 200x113 RGB32 | 11.66 | +2.0% | +23.6% | +24.1% |
+| 4K -> 64x64 RGB32 | 10.18 | -0.6% | +26.4% | +30.4% |
+| 1080p -> 240p RGB32 | 5.13 | +0.8% | +13.2% | +18.3% |
+| 101 MP -> 720p RGB32, T | 183.67 | -0.0% | -21.9% | -21.9% |
+| 24 MP -> 1620x1080 RGB32, T | 37.12 | +12.2% | -0.4% | +8.9% |
+| 4K -> 1080p RGBA32, T | 13.42 | -0.8% | +29.7% | +32.2% |
+| 4K -> 200x113 RGB32, T | 13.46 | +0.7% | -13.4% | -12.0% |
+| 4K -> 200x113 RGBA32, T | 14.88 | +1.8% | -8.7% | -7.8% |
+| 4K -> 64x64 RGB32, T | 12.02 | +0.7% | -3.1% | -2.8% |
+| 1080p -> 240p RGB32, T | 2.79 | +9.1% | +12.1% | +16.3% |
+
+- The first term assigned repeats both results: single-threaded 2x-3x 4-7.5% less time, threaded 1080p -> 240p and
+  24 MP 9-12% more.
+- 24 KB strips cost every single-threaded downscale 9-30% and threaded 1080p -> 240p and 4K -> 1080p 12-32%: they do not
+  remove the change's threaded loss.
+- With threads, the strongest downscales gain from the narrow strips: 101 MP -> 720p 22%, 4K -> 200x113 8-13%.
+
 ## Experiments that lost
 
 **2. An early return and register-held span state in `prepareRun`.** Both together cost 2-5% single-threaded and nothing

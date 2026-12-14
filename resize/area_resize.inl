@@ -58,6 +58,9 @@ namespace ImageProcessing::Detail::IMAGE_PROCESSING_SIMD_LEVEL
 			static_assert((Head || !HeadCarried) && (Tail || !CarryOut) && !(Accumulate && (Head || Tail)));
 			assert(FromSums || fullCount <= maxRowsSideBySide);
 			constexpr bool premultiplied = PremultipliedChannels != 0;
+			// seeded: the sums start from the column values, the carry or the head row.
+			// Otherwise they take their first term by assignment: GCC keeps an add to 0.0.
+			constexpr bool seeded = Accumulate || HeadCarried || Head;
 
 			[[maybe_unused]] const Floats8 headWeights = broadcastFloats8(headWeight);
 			[[maybe_unused]] const Floats8 tailWeights = broadcastFloats8(tailWeight);
@@ -94,8 +97,16 @@ namespace ImageProcessing::Detail::IMAGE_PROCESSING_SIMD_LEVEL
 						loadSixteenPremultipliedBytesAsFloats<PremultipliedChannels>(tail + i, tailFirst, tailSecond);
 					else
 						loadSixteenBytesAsFloats(tail + i, tailFirst, tailSecond);
-					first = mulAdd(tailFirst, tailWeights, first);
-					second = mulAdd(tailSecond, tailWeights, second);
+					if constexpr (seeded)
+					{
+						first = mulAdd(tailFirst, tailWeights, first);
+						second = mulAdd(tailSecond, tailWeights, second);
+					}
+					else
+					{
+						first = mul(tailFirst, tailWeights);
+						second = mul(tailSecond, tailWeights);
+					}
 					// After the head's load: carry holds this dest row's head values until here
 					if constexpr (CarryOut)
 					{
@@ -111,8 +122,16 @@ namespace ImageProcessing::Detail::IMAGE_PROCESSING_SIMD_LEVEL
 						dwordsAsFloats(loadDwords16(sums + i), sumsFirst, sumsSecond);
 					else
 						wordsAsFloats(loadWords16(sums + i), sumsFirst, sumsSecond);
-					first = add(first, sumsFirst);
-					second = add(second, sumsSecond);
+					if constexpr (seeded || Tail)
+					{
+						first = add(first, sumsFirst);
+						second = add(second, sumsSecond);
+					}
+					else
+					{
+						first = sumsFirst;
+						second = sumsSecond;
+					}
 				}
 				else if (fullCount != 0)
 				{
@@ -136,8 +155,16 @@ namespace ImageProcessing::Detail::IMAGE_PROCESSING_SIMD_LEVEL
 						wordsAsFloats(blockSums, sumsFirst, sumsSecond);
 					}
 
-					first = add(first, sumsFirst);
-					second = add(second, sumsSecond);
+					if constexpr (seeded || Tail)
+					{
+						first = add(first, sumsFirst);
+						second = add(second, sumsSecond);
+					}
+					else
+					{
+						first = sumsFirst;
+						second = sumsSecond;
+					}
 				}
 
 				storeFloats8(columnValues + i, first);

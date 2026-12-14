@@ -1549,6 +1549,11 @@ sums (`addRowsToSums`), which the pass then adds in place of the rows.
   read.
 - The PC single-threaded, against 8 rows side by side per pass: 11-20% more time where a dest row covers 3 or more whole
   rows (open lead 35).
+- Without a head row, the pass assigns its first term to the column values instead of adding it to 0.0: GCC keeps the
+  add, Clang drops it. Against the add, single-threaded: the Pi under GCC 2x-3x 6-7.5% less time, the E-core 4K -> 1080p
+  RGBA32 and 256x144 RGBA32 9%, the other color rows 2-3%, the P-core level, the P-cores with threads level to 11% less
+  (both logs). Kept with a known loss: on the Pi, threaded 1080p -> 240p and 24 MP 9-14% slower in four runs, cause
+  unknown (open lead 40).
 
 ### Area's column windows of one length, written into the dest row
 
@@ -1830,6 +1835,9 @@ carry fit the ring budget of the float path's strips (`areaStripWidthFor`, "Colu
     0.5-7% (the PC's log, "Area's integer path"). MSVC's AVX2 listings put the difference in the loop's shape, not its
     width: a 4-tap window 38 instructions, 31 with tap pairs, whose loop is not unrolled; a 5-tap one 30, 39 with tap
     pairs. Windows with their taps written out followed ("Area's column windows of one length").
+46. **Area's window pixels loaded in pairs under GCC** (Pi, not committed): the window's pixel pointer kept in a register
+    (`keepInRegister`), so GCC loads a 2-tap window's two pixels with one `ldp q` as Clang does: 196 instructions in the
+    2-tap RGBA32 function against 216. Against 0044534: the target rows -1% to -3%, the others -1% to +3.5%.
 
 ## Open leads
 
@@ -2100,9 +2108,9 @@ carry fit the ring budget of the float path's strips (`areaStripWidthFor`, "Colu
     - Untried: rows side by side on x64, row-major sums at NEON; a row count from which to sum row-major.
 36. **Area's written-out windows, GCC against Clang on the Pi:** with the table dispatch, Clang's build led GCC's by 4-9
     points on 4K -> 720p, RGB32, RGBA32 and 256x144, GCC's led on 4K -> 1600x900 and RGB24 (the Pi's log, "Area's
-    integer path"). Clang loads a window's two adjacent 4-float pixels with one `ldp q`; GCC computes two addresses and
-    loads twice: 98 against 108 instructions per 8 dest pixels at 2 taps. Untried: the adjacent pixels loaded as a pair
-    in the source, and Clang measured with the switch dispatch.
+    integer path"). Pairing GCC's window loads like Clang's left the time level (experiment 46). Most of the lead is in
+    the vertical sums: GCC added the whole rows' sums to 0.0, 16 float-pipe operations per 16 bytes against Clang's 12;
+    the add is gone since ("Area's whole rows"). Untried: Clang measured again against GCC since both changes.
     - Grayscale8, 9% slower under GCC with the windows of the other layouts written out: GCC put two alignment `nop`s on
       each dest pixel's path into the 1-channel tap loop. Untried: the 1- and 2-channel windows' taps written out too.
       Grayscale is the lowest priority.
@@ -2113,3 +2121,20 @@ carry fit the ring budget of the float path's strips (`areaStripWidthFor`, "Colu
 39. **Threads on the four E-cores alone:** in both builds of Area's A/B, each run's time sits at one of two levels, up to
     2x apart, and 1080p -> 240p takes its single-threaded time (the PC's log, "Area's integer path"). Worker count and
     placement under an E-core-only affinity mask are unchecked.
+40. **GCC's threaded 24 MP and 1080p -> 240p on the Pi:** both swing 8-13% with Area changes that leave most of their
+    code alone: slower with the windows dispatched through a table, level through a switch, 10-12% slower again with the
+    row-sum pass's add to 0.0 dropped, whose single-threaded rows gain or stay level (the Pi's log, "Area's integer
+    path"). 1080p -> 240p moves in every round; 24 MP's reference build read 37 or 42 ms from round to round.
+    - The row-sum change, 1080p -> 240p: 30-37% more L1D refills with and without threads, sampled in the 6-tap window
+      function, whose code did not change (the Pi's log). The P-cores with threads read it level.
+    - Not the buffers' placement: logged in both builds, every buffer sits at the same page offset and the same distance
+      from the others; ASLR moves only the base, alike in both. Nor the stores: both builds' `resizeAreaRows<3,4>` has
+      the same 4 `stnp` and no prefetch instruction. Cause unknown.
+    - Nor a strip's column values overflowing the A72's 32 KB L1D: strips of 15 KB of column values leave the change's
+      threaded loss in place, and cost every single-threaded downscale 9-30% (the Pi's log).
+    - The row-sum change stays for its single-threaded gains: reverting it is the fallback. Untried: the refill event
+      sampled with threads, per thread; the vertical pass's loops compared instruction by instruction between the builds.
+41. **Area's strips on the Pi with threads:** a 24 KB strip budget, a fifth of the 128 KB the ring budget gives, takes
+    101 MP -> 720p 22% less time with threads and 4K -> 200x113 8-13%, where single-threaded it costs every downscale
+    9-30% and threaded 4K -> 1080p RGBA32 30% (the Pi's log, "Area's integer path"). Untried: a strip budget that falls
+    with the thread count or the downscale ratio; the same on the PC.
