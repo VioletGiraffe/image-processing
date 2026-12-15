@@ -248,23 +248,46 @@ TEST_CASE("Two-byte channels resize nothing and report failure", "[resize][qimag
 	}
 }
 
-TEST_CASE("resizeOrScaleWithQt falls back to QImage::scaled where resize() fails", "[resize][qimage]")
+TEST_CASE("resizeWithQtFallback falls back to QImage::scaled where resize() fails", "[resize][qimage]")
 {
+	using ImageProcessing::ResizeKernel;
+
 	QImage source(testWidth, testHeight, QImage::Format_RGBA64); // Two-byte channels: resize() refuses them
 	REQUIRE(!source.isNull());
 	writeBytePattern(source);
 	const QRect srcRect{ 1, 1, 6, 3 };
+	const QImage region = source.copy(srcRect);
 
-	for (const Qt::TransformationMode mode : { Qt::SmoothTransformation, Qt::FastTransformation })
+	const struct {
+		QSize destSize;
+		ResizeKernel kernel;
+		Qt::TransformationMode expectedMode;
+	} cases[] = {
+		{ { 4, 3 }, ResizeKernel::Auto, Qt::SmoothTransformation },
+		{ { 4, 3 }, ResizeKernel::NearestNeighbor, Qt::FastTransformation },
+		{ { 4, 3 }, ResizeKernel::Area, Qt::SmoothTransformation },
+		{ { 4, 3 }, ResizeKernel::CatmullRom, Qt::SmoothTransformation },
+		{ { 4, 3 }, ResizeKernel::Lanczos3, Qt::SmoothTransformation },
+		{ { 18, 9 }, ResizeKernel::Auto, Qt::SmoothTransformation },
+		{ { 18, 9 }, ResizeKernel::NearestNeighbor, Qt::FastTransformation },
+		{ { 18, 9 }, ResizeKernel::Area, Qt::SmoothTransformation },
+		{ { 18, 9 }, ResizeKernel::CatmullRom, Qt::SmoothTransformation },
+		{ { 18, 9 }, ResizeKernel::Lanczos3, Qt::SmoothTransformation },
+	};
+
+	// The magnifying cases tell the modes apart only if their results differ
+	REQUIRE(region.scaled(18, 9, Qt::IgnoreAspectRatio, Qt::FastTransformation) != region.scaled(18, 9, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+
+	for (const auto& [destSize, kernel, expectedMode] : cases)
 	{
-		CAPTURE(mode);
-		QImage dest(4, 3, QImage::Format_RGBA64);
-		ImageProcessing::resizeOrScaleWithQt(dest, source, srcRect, {}, mode);
-		CHECK(dest == source.copy(srcRect).scaled(4, 3, Qt::IgnoreAspectRatio, mode));
+		CAPTURE(destSize.width(), destSize.height(), static_cast<int>(kernel));
+		QImage dest(destSize, QImage::Format_RGBA64);
+		ImageProcessing::resizeWithQtFallback(dest, source, srcRect, {}, kernel);
+		CHECK(dest == region.scaled(destSize, Qt::IgnoreAspectRatio, expectedMode));
 	}
 }
 
-TEST_CASE("resizeOrScaleWithQt resizes through resize() where it can", "[resize][qimage]")
+TEST_CASE("resizeWithQtFallback resizes through resize() where it can", "[resize][qimage]")
 {
 	QImage source(testWidth, testHeight, QImage::Format_ARGB32);
 	writeBytePattern(source);
@@ -273,7 +296,7 @@ TEST_CASE("resizeOrScaleWithQt resizes through resize() where it can", "[resize]
 	REQUIRE(ImageProcessing::resize(expected, source));
 
 	QImage dest(4, 3, QImage::Format_ARGB32);
-	ImageProcessing::resizeOrScaleWithQt(dest, source);
+	ImageProcessing::resizeWithQtFallback(dest, source);
 	CHECK(dest == expected);
 }
 

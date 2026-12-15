@@ -127,13 +127,15 @@ namespace ImageProcessing
 		return true;
 	}
 
-	// resize(), or QImage::scaled where resize() returns false. Qt::FastTransformation selects nearest neighbor in both.
+	// resize(), or QImage::scaled where resize() returns false: Qt::FastTransformation for NearestNeighbor, Qt::SmoothTransformation otherwise.
 	// dest arrives at the target size; an empty srcRect means the whole source. The QImage::scaled path replaces dest with an image in the source's format.
-	inline void resizeOrScaleWithQt(QImage& dest, const QImage& source, const QRect& srcRect = {}, const ParallelForFn& parallelFor = {},
-		Qt::TransformationMode mode = Qt::SmoothTransformation)
+	inline void resizeWithQtFallback(QImage& dest, const QImage& source, const QRect& srcRect = {}, const ParallelForFn& parallelFor = {},
+		ResizeKernel kernel = ResizeKernel::Auto)
 	{
-		const ResizeKernel kernel = mode == Qt::FastTransformation ? ResizeKernel::NearestNeighbor : ResizeKernel::Auto;
 		if (!resize(dest, source, srcRect, parallelFor, kernel))
+		{
+			const Qt::TransformationMode mode = kernel == ResizeKernel::NearestNeighbor ? Qt::FastTransformation : Qt::SmoothTransformation;
 			dest = (srcRect.isEmpty() ? source : source.copy(srcRect)).scaled(dest.size(), Qt::IgnoreAspectRatio, mode);
+		}
 	}
 }
