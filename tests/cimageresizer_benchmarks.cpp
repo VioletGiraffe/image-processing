@@ -234,7 +234,8 @@ namespace
 	}
 }
 
-TEST_CASE("Common display resize scenarios", "[!benchmark][resize]")
+// [!benchmark] is the cases' only tag: a spec naming any tag of a hidden case, such as the tests' [resize], runs that case
+TEST_CASE("Common display resize scenarios", "[!benchmark]")
 {
 	benchmarkResize("24 MP photo to 1080p viewport - RGB32", 6000, 4000, 1620, 1080, 3, 4, QImage::Format_RGB32);
 	benchmarkResize("2.8 MP photo to 1920x1280 viewport - RGB32", 2048, 1365, 1920, 1280, 3, 4, QImage::Format_RGB32); // x runs of 6 and 7 taps
@@ -252,7 +253,7 @@ TEST_CASE("Common display resize scenarios", "[!benchmark][resize]")
 	benchmarkResize("1080p image at native size - RGB32", 1920, 1080, 1920, 1080, 3, 4, QImage::Format_RGB32);
 }
 
-TEST_CASE("Common pixel layouts", "[!benchmark][resize]")
+TEST_CASE("Common pixel layouts", "[!benchmark]")
 {
 	benchmarkResize("4K to 1080p - Grayscale8", 3840, 2160, 1920, 1080, 1, 1, QImage::Format_Grayscale8);
 	benchmarkResize("4K to 1080p - RGB24", 3840, 2160, 1920, 1080, 3, 3, QImage::Format_RGB888);
@@ -263,7 +264,7 @@ TEST_CASE("Common pixel layouts", "[!benchmark][resize]")
 }
 
 // Controls: QImage::scaled with Qt::FastTransformation. Straight RGBA32 takes Qt's generic pipeline, RGB32 its dedicated loop.
-TEST_CASE("Nearest-neighbor scaling", "[!benchmark][resize]")
+TEST_CASE("Nearest-neighbor scaling", "[!benchmark]")
 {
 	constexpr auto nearestNeighbor = ImageProcessing::ResizeKernel::NearestNeighbor;
 	benchmarkResize("1080p to 4K nearest neighbor - RGB32", 1920, 1080, 3840, 2160, 3, 4, QImage::Format_RGB32, nullptr, nearestNeighbor);
@@ -275,18 +276,18 @@ TEST_CASE("Nearest-neighbor scaling", "[!benchmark][resize]")
 }
 
 // The downscaling end of the cost model: hundreds of filter taps per output pixel
-TEST_CASE("Extreme scale factors", "[!benchmark][resize]")
+TEST_CASE("Extreme scale factors", "[!benchmark]")
 {
 	benchmarkResize("4K image to 64x64 - RGB32", 3840, 2160, 64, 64, 3, 4, QImage::Format_RGB32);
 }
 
 // Separate from the common scenarios because of the 404 MB source alone
-TEST_CASE("Very large image downscale", "[!benchmark][resize]")
+TEST_CASE("Very large image downscale", "[!benchmark]")
 {
 	benchmarkResize("101 MP photo to 720p - RGB32", 11608, 8708, 1280, 720, 3, 4, QImage::Format_RGB32);
 }
 
-TEST_CASE("Parallel resize", "[!benchmark][resize][threading]")
+TEST_CASE("Parallel resize", "[!benchmark]")
 {
 	// Under a one-processor affinity mask the bands take turns on that processor: no parallel work to time
 	if (CpuCount::get().logicalProcessorCount() == 1)
