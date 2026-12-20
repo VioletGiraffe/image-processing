@@ -16,6 +16,8 @@
 	#error "The resizer runs on x64 with SSE4.1 or above, and on ARM64"
 #endif
 
+#include "compiler/compiler_hints.h"
+
 #if IMAGE_PROCESSING_X64
 	#include <immintrin.h>
 #elif defined(_MSC_VER) && !defined(__clang__)
@@ -25,13 +27,6 @@
 #include <array>
 #include <stddef.h>
 #include <stdint.h>
-
-// The *_INLINE macros are forced: the kernels' per-column and per-pixel helpers must not become calls
-#if defined(__GNUC__) || defined(__clang__)
-	#define IMAGE_PROCESSING_FORCE_INLINE inline __attribute__((always_inline))
-#else
-	#define IMAGE_PROCESSING_FORCE_INLINE __forceinline
-#endif
 
 // IMAGE_PROCESSING_FORCE_INLINE_CALLS, ahead of a block: forces inlining of the calls written in it, standard library ones included.
 // GCC has no per-block form: IMAGE_PROCESSING_FLATTEN on the kernel's entry function inlines every call in it instead.
@@ -54,6 +49,7 @@
 	#define IMAGE_PROCESSING_SCALAR_LOOP
 #endif
 
+// The *_INLINE macros and FORCE_INLINE are forced: the kernels' per-column and per-pixel helpers must not become calls
 #if IMAGE_PROCESSING_X64 && (defined(__GNUC__) || defined(__clang__))
 	// GCC and Clang allow intrinsics above the baseline only in functions with the matching target
 	#define IMAGE_PROCESSING_AVX2_TARGET __attribute__((target("avx2,fma"), noinline))
@@ -121,7 +117,7 @@ namespace ImageProcessing::SimdSupport
 #endif
 
 	// Requests the cache line at address for reading
-	IMAGE_PROCESSING_FORCE_INLINE void prefetchLine(const void* address) noexcept
+	FORCE_INLINE void prefetchLine(const void* address) noexcept
 	{
 #if defined(_MSC_VER) && !defined(__clang__) && IMAGE_PROCESSING_X64
 		_mm_prefetch(static_cast<const char*>(address), _MM_HINT_T0);

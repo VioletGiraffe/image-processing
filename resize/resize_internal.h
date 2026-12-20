@@ -3,6 +3,8 @@
 #include "cimageresizer.h"
 #include "simd_support.h"
 
+#include "compiler/compiler_hints.h"
+
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -76,7 +78,7 @@ namespace ImageProcessing::Detail
 			std::span<const float> weights;
 		};
 
-		[[nodiscard]] IMAGE_PROCESSING_FORCE_INLINE Run runFor(size_t coordinate) const noexcept
+		[[nodiscard]] FORCE_INLINE Run runFor(size_t coordinate) const noexcept
 		{
 			const TapRun& run = runs[coordinate];
 			return { run.firstSource, { run.weights, run.weightCount } };
@@ -214,14 +216,14 @@ namespace ImageProcessing::Detail
 		}
 	}
 
-	[[nodiscard]] IMAGE_PROCESSING_FORCE_INLINE uint8_t clampToByte(float value) noexcept
+	[[nodiscard]] FORCE_INLINE uint8_t clampToByte(float value) noexcept
 	{
 		value = std::min(std::max(value, 0.0f), 255.0f);
 		return static_cast<uint8_t>(value + 0.5f);
 	}
 
 	// With alpha, color is capped at alpha: the output is premultiplied, and negative filter lobes can push color past alpha
-	IMAGE_PROCESSING_FORCE_INLINE void writePixelBytes(uint8_t* destPixel, const float* values, size_t channels) noexcept
+	FORCE_INLINE void writePixelBytes(uint8_t* destPixel, const float* values, size_t channels) noexcept
 	{
 		if (hasAlphaChannel(channels))
 		{
