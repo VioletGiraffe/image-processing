@@ -1502,6 +1502,16 @@ Where every x run is padded to 4 taps, 4-float pixels at NEON, AVX2 and AVX take
   at SSE4.1"). Under MSVC a triple's windows and broadcast weights outgrow the 16 registers, and part of them goes
   through the stack.
 
+### Run triples find their shared weights in a `flat_map`
+
+`buildRunTriples` looks up every triple's three weight addresses, to share the weights of an earlier triple. New weights
+follow the earlier ones in memory, so most new keys go to the map's end, where a `flat_map` moves nothing.
+- Against `std::map` on the 12600K's P-cores: about 3x faster where every triple is new (1617 -> 2560, 853 of them), 1.4-1.8x
+  at round ratios, which have 5 or 6 (its log, "Run triples find their shared weights in a `flat_map`").
+- Of a whole RGBA32 resize on the pool: 3-5% where every triple is new, under 1% at round ratios. One thread: 1-2%.
+- A table indexed by the first run's weights, as in `padRunsToOneLength`, is 1.2-1.6x faster still where every triple is
+  new, 0.4-0.7% of that resize, but level or slower at round ratios: it initializes a slot per position.
+
 ### Area's integer path on downscales
 
 `resizeArea` serves `ResizeKernel::Area` where no axis is upscaled and the source has 1.5 or more pixels per dest pixel;

@@ -2,13 +2,13 @@
 #include "cpu_cache.h"
 
 #include "compiler/compiler_warnings_control.h"
+#include "container/flat_map.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <numbers>
 #include <numeric>
@@ -519,7 +519,7 @@ namespace
 		// Each triple's weights as an offset: weights reallocates while it grows
 		std::vector<size_t> weightOffsets(tripleCount);
 		AxisWeights::WeightVector weights;
-		std::map<std::array<const float*, 3>, size_t> placedWeights;
+		flat_map<std::array<const float*, 3>, size_t> placedWeights;
 		for (size_t triple = 0; triple < tripleCount; ++triple)
 		{
 			const TapRun* const runs = axis.runs.data() + triple * 3;
