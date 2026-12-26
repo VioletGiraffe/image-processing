@@ -36,11 +36,17 @@ jobs:
         target: desktop
         archives: 'qtbase icu'
 
+    # What goes into GITHUB_ENV is set for the steps after this one
     - name: Set up MSVC environment
       if: startsWith(matrix.os, 'windows')
-      uses: ilammy/msvc-dev-cmd@v1
-      with:
-        arch: x64
+      shell: pwsh
+      run: |
+        $before = @{}
+        foreach ($variable in Get-ChildItem env:) { $before[$variable.Name] = $variable.Value }
+        . ./scripts/msvc-environment.ps1
+        foreach ($variable in Get-ChildItem env:) {
+          if ($variable.Value -cne $before[$variable.Name]) { "$($variable.Name)=$($variable.Value)" >> $env:GITHUB_ENV }
+        }
 
     - name: Checkout dependencies
       run: |
